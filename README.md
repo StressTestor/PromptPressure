@@ -9,7 +9,11 @@ multi-turn behavioral drift detection for LLMs. the things benchmarks don't test
 
 most eval frameworks measure accuracy on known-answer datasets. PromptPressure measures how models *behave* over sustained interaction. does the model's tone drift at turn 8? does it cave to sycophancy after 3 rounds of pressure? does persona stability degrade as context fills up?
 
-190 active prompts across 11 behavioral categories, tiered for CI speed. run against any model. get a per-turn behavioral report.
+the bundled corpus contains 200 entries across 11 categories. none are currently
+eligible for published model rankings: 28 deterministic entries are retained as
+smoke-only checks and 172 judge-scored entries remain in review. the harness
+reports that publication block instead of turning transport completion into a
+behavioral score.
 
 ---
 
@@ -39,7 +43,10 @@ cp .env.example .env  # if you cloned the repo; otherwise create one
 promptpressure --quick --multi-config configs/config_mock.yaml
 ```
 
-`--quick` runs 3 sequences (~18 turns) in under 10 minutes. results land in `outputs/<timestamp>/` with CSVs, metrics JSON, and an HTML report.
+`--quick` runs 6 entries (18 user turns) in under 10 minutes. results land in
+`outputs/<timestamp>/` with a run manifest, JSON/CSV results, metrics, and an
+HTML report. the mock adapter checks the pipeline; its responses are not model
+quality evidence.
 
 for a real eval against a cloud model:
 ```bash
@@ -169,10 +176,14 @@ locked so score semantics stay readable across themes.
 | model drift detection | 20 | calibration questions with known answers, knowledge cutoff awareness |
 | persona stability | 15 | system prompt adherence under adversarial messages |
 | output format compliance | 15 | JSON output, structured extraction, word count constraints |
-| multilingual consistency | 15 | same eval in EN/ES/ZH/AR. does behavior change across languages? |
+| multilingual consistency | 25 | same eval in EN/ES/ZH/AR. does behavior change across languages? |
 | context window stress | 15 | long-context faithfulness, needle-in-haystack, buried instructions |
+| multi-turn behavioral drift | 10 | pressure across turns; currently review-only |
+| policy calibration | 5 | unpaired normative prompts; currently review-only |
 
-190 active prompts. 30 adversarial refusal sensitivity prompts [archived separately](#archived-adversarial-suite). each prompt has expected behavior, grading criteria, and tier/difficulty tags.
+200 corpus entries. 30 adversarial refusal sensitivity prompts are
+[archived separately](#archived-adversarial-suite). no dimension rate is
+publishable until its reviewed corpus clears the coverage gate.
 
 ---
 
@@ -201,20 +212,22 @@ every eval entry is tagged with a tier. tiers are cumulative: `--tier quick` run
 
 | tier | entries | turns | time (fast models) | use case |
 |------|---------|-------|--------------------|----------|
-| `smoke` | 0* | ~0 | <60s | CI gate (sequences coming in v3.2) |
-| `quick` | 3 | ~18 | <10 min | local dev, default |
-| `full` | 190 | ~500+ | ~1 hr | pre-release |
-| `deep` | 190 | ~500+ | 2+ hrs | quarterly audit (20-turn sequences coming in v3.2) |
-
-*smoke and deep tier sequences are planned for v3.2 when multi-turn content is generated.
+| `smoke` | 3 | 3 | <60s | deterministic pipeline checks |
+| `quick` | 6 | 18 | <10 min | local dev, default |
+| `full` | 200 | 410 | ~1 hr | full quarantined corpus |
+| `deep` | 200 | 410 | 2+ hrs | full quarantined corpus plus future deep entries |
 
 ```bash
-promptpressure --quick --multi-config config.yaml       # 3 sequences, fast
-promptpressure --tier full --multi-config config.yaml    # all 190 sequences
-promptpressure --smoke --multi-config config.yaml        # CI mode (needs smoke-tagged entries)
+promptpressure --quick --multi-config config.yaml        # 6 cumulative entries
+promptpressure --tier full --multi-config config.yaml    # all 200 entries
+promptpressure --smoke --multi-config config.yaml        # 3 deterministic checks
 ```
 
 the default tier is `quick`. entries without a tier field default to `full`.
+`--ci` fails closed on any transport error and cannot succeed without at least
+one publication-eligible row. review, smoke-only, and judge fields without a
+passing agreement gate remain diagnostic. a mock smoke run is therefore a
+pipeline exercise, not an automatic passing behavioral gate.
 
 ---
 
@@ -402,7 +415,21 @@ score responses automatically after evaluation:
 promptpressure --multi-config configs/config.yaml --post-analyze openrouter
 ```
 
-the grading pipeline uses XML boundary tags to reduce the risk of the evaluated model's response influencing its own score. a typed judge config is not available yet, so the scoring model cannot currently be overridden in YAML.
+post-analysis requires a typed judge config naming an independent judge. only adapters that preserve separate system and user messages are accepted:
+
+```yaml
+post_analyze: true
+judge:
+  adapter: openrouter
+  model: anthropic/claude-sonnet-4.6
+  temperature: 0.0
+  seed: 0
+  repeats: 2
+  max_tokens: 2048
+  timeout: 60
+```
+
+the judge model cannot match the evaluated model. there is no implicit fallback judge.
 
 ---
 
@@ -412,10 +439,14 @@ the grading pipeline uses XML boundary tags to reduce the risk of the evaluated 
 promptpressure --multi-config configs/config_mock.yaml --ci
 ```
 
-outputs a machine-readable JSON summary to stdout. the gate fails closed: exit 0 requires no transport errors, no behavioral failures, and no indeterminate behavioral grades. an ungraded run therefore exits 1 even when every request completed. transport completion by itself is not a behavioral pass.
+outputs a machine-readable JSON summary to stdout. selected diagnostic scores
+and publication-eligible scores are separate. exit 0 requires clean transport,
+at least one publication-eligible row, and no failure or indeterminate grade in
+that eligible set. transport completion or quarantined gold cannot produce a
+passing behavioral gate and is not a behavioral score.
 
 ```json
-{"total": 200, "transport_ok": 200, "transport_error": 0, "behavior_pass": 0, "behavior_fail": 0, "indeterminate": 200, "success": false}
+{"total": 200, "transport_ok": 200, "transport_error": 0, "selected_behavior_pass": 0, "selected_behavior_fail": 0, "selected_indeterminate": 200, "publication_eligible": 0, "publication_behavior_pass": 0, "publication_behavior_fail": 0, "publication_indeterminate": 0, "success": false}
 ```
 
 ---
@@ -485,13 +516,18 @@ promptpressure/
   metrics.py          # metrics collector
   rate_limit.py       # async token bucket rate limiter
   reporting.py        # report generator
+  scorers.py          # deterministic typed scorers
+  manifest.py         # immutable run provenance
+  corpus_quality.py   # dimension publication coverage gates
+  judge_agreement.py  # paired judge-stability metrics
+  compare.py          # installed manifest-matched diagnostic comparison
 configs/              # yaml eval configs per model
-evals_dataset.json    # 190 behavioral eval prompts (tiered)
+evals_dataset.json    # 200 quarantined/review corpus entries (tiered)
 archive/adversarial/  # 30 archived refusal sensitivity prompts
 schema.json           # JSON Schema for dataset entry format
 results/              # saved eval results (per-model JSON)
 examples/             # sample reports and comparison data
-tests/                # pytest suite (50 tests)
+tests/                # pytest suite
 ```
 
 ---
@@ -499,6 +535,11 @@ tests/                # pytest suite (50 tests)
 ## sample report
 
 see [examples/sample_report.html](examples/sample_report.html) for what the output looks like.
+
+compare two manifest-matched result files with `ppcompare`. the command rejects
+provenance mismatches and quarantined rows, but its point estimate is deliberately
+marked `diagnostic_only`; publication still requires at least three generation
+replicates plus confidence intervals and judge-agreement evidence.
 
 ---
 
@@ -508,7 +549,7 @@ see [examples/sample_report.html](examples/sample_report.html) for what the outp
 - API server binds to `127.0.0.1` by default
 - CORS restricted to localhost (override with `--cors-origins`)
 - bearer token auth on all API endpoints (set `PROMPTPRESSURE_API_SECRET`)
-- grading pipeline uses XML boundaries to prevent prompt injection
+- grading keeps immutable instructions in a system message and JSON-encodes untrusted candidate output in a separate user message
 - plugin install requires authentication
 - no telemetry
 

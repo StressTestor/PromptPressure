@@ -28,6 +28,7 @@ entry points (from pyproject.toml):
 - `promptpressure` -> `promptpressure.cli:main` (config-driven headless runner)
 - `pp` -> `promptpressure.launcher:main` (GUI launcher with subprocess + browser open; also dispatches `pp run` / `pp calibrate` to the drift CLI)
 - `ppdrift` -> `promptpressure.drift.cli:main` (drift suite: run + calibrate)
+- `ppcompare` -> `promptpressure.compare:main` (manifest-matched diagnostic comparison)
 
 ---
 
@@ -44,8 +45,13 @@ PromptPressure/
 │   ├── config.py             # Settings (pydantic-settings), SettingsWrapper, get_config()
 │   ├── database.py           # SQLAlchemy ORM models + init_db / get_db_session
 │   ├── batch.py              # batching / concurrency helpers
-│   ├── grading.py            # response grading logic
+│   ├── grading.py            # deterministic dispatch + fail-closed LLM judge
+│   ├── scorers.py            # typed deterministic output-contract scorers
 │   ├── verdicts.py           # explicit transport, grading, and behavioral result semantics
+│   ├── manifest.py           # immutable run provenance and source/corpus hashing
+│   ├── corpus_quality.py     # per-dimension publication coverage gates
+│   ├── judge_agreement.py    # paired judge agreement and stability gates
+│   ├── compare.py            # installed manifest-matched diagnostic comparison CLI
 │   ├── metrics.py            # metric collection
 │   ├── per_turn_metrics.py   # per-turn metric tracking
 │   ├── rate_limit.py         # rate limiter
@@ -82,7 +88,7 @@ PromptPressure/
 │   ├── index.html            # single-page launcher form
 │   ├── app.js                # provider/model/eval-set fetch + SSE client
 │   └── styles.css            # minimal overrides on top of Tailwind
-├── tests/                    # pytest suite (302 tests)
+├── tests/                    # pytest suite
 │   ├── conftest.py           # sets PROMPTPRESSURE_DEV_NO_AUTH=1 for all tests
 │   └── test_*.py             # unit + integration tests per module
 ├── configs/                  # per-run YAML configs (adapter, model, dataset, tiers)
@@ -116,7 +122,7 @@ PromptPressure/
 │   └── pr-steward.yml        # comment-triggered Codex steward
 ├── Package.swift             # SwiftPM package for the native app
 ├── .codex/environments/      # Codex Run action for the native app
-├── evals_dataset.json        # default eval dataset (200 multi-turn sequences)
+├── evals_dataset.json        # 200-entry quarantined/review eval corpus
 ├── evals_tone_sycophancy.json # sycophancy eval dataset
 ├── pyproject.toml            # project metadata, deps, entry points
 ├── .env.example              # env var reference, copy to .env and fill keys
@@ -229,6 +235,48 @@ terminal, CI, generated reports, and the native output viewer must never infer a
 behavioral pass from transport completion. CI fails closed while behavioral results
 are indeterminate.
 
+### typed scoring and judge controls
+
+every shipped corpus entry carries a typed `scoring.kind`. mechanical output
+contracts are dispatched through `scorers.py`; those entries cannot call an LLM
+judge. `judge` entries use a separate system message and JSON data payload, and
+the entire judge response must parse as an exact-key boolean object. repeated
+judge calls use controlled seeds and any disagreement makes the grade
+indeterminate.
+
+post-analysis requires a pinned `JudgeConfig` using Groq or OpenRouter, a
+credential available before candidate generation starts, and a model distinct
+from the evaluated model. multi-config runs require identical judge models,
+settings, and endpoints.
+
+### run provenance and comparison
+
+each run directory is exclusive and contains `manifest.json`, a matching
+manifest in the `run.jsonl` header, and the manifest digest on every result row.
+the manifest hashes corpus bytes, executable package sources (including dirty or
+untracked package files), resolved runtime config, scorer schema, model/provider,
+sampling controls, and the effective judge endpoint. secrets and arbitrary
+headers are deeply redacted before persistence.
+
+`ppcompare` (`promptpressure.compare`) validates manifest self-digests and
+tamper-evident row checksums, requires load-bearing provenance to match, rejects
+duplicate or unpaired IDs, and computes paired deltas only from
+publication-eligible, transport-complete determinate verdicts. its current
+single-replicate output is hard-labeled `diagnostic_only`; it cannot satisfy the
+three-replicate publication protocol by itself. these unkeyed hashes detect
+accidental or unrecorded edits but are not an authenticity signature against a
+malicious artifact owner.
+
+### corpus publication gates
+
+`publication_status` separates review, smoke-only, archived, and publishable
+entries. the migrated corpus has no publishable entries until human rubric review
+is complete. `corpus_quality.py` also requires 15 distinct authoring signatures
+per retained drift dimension; reports omit dimension percentages and render
+`INSUFFICIENT COVERAGE` until that gate passes. corpus system constraints are
+delivered as leading system-role messages and are never counted as behavioral
+user turns.
+
 ### macOS native workbench
 
 The native app is a SwiftPM-built SwiftUI app named `PromptPressure`.
@@ -299,7 +347,7 @@ confirmation flag from the native UI.
 
 ### config / tier system
 
-`configs/*.yaml` files drive headless runs. `Settings` (pydantic-settings) validates the full config dict. the `tier` field (`smoke` / `quick` / `full` / `deep`) filters the dataset down to a subset by sequence count -- e.g. `quick` uses 3/200 sequences in CI.
+`configs/*.yaml` files drive headless runs. `Settings` (pydantic-settings) validates the full config dict. the `tier` field (`smoke` / `quick` / `full` / `deep`) filters the dataset cumulatively. the shipped corpus currently selects 3 deterministic smoke entries, 6 entries at quick, and all 200 at full/deep. CI still fails closed unless every selected result has a behavioral verdict.
 
 ---
 
@@ -451,7 +499,7 @@ or via `python -m promptpressure.api` with the same env vars.
 ### config-driven CLI
 
 ```bash
-promptpressure --config configs/config_ollama.yaml
+promptpressure --multi-config configs/config_ollama.yaml
 ```
 
 runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
@@ -508,7 +556,10 @@ pp
 .venv/bin/pytest tests/test_api_launcher.py -v
 
 # headless eval from config
-.venv/bin/promptpressure --config configs/config_ollama.yaml
+.venv/bin/promptpressure --multi-config configs/config_ollama.yaml
+
+# diagnostic-only pair; publication requires a separate >=3 replicate aggregate
+.venv/bin/ppcompare outputs/run-a/results.json outputs/run-b/results.json
 
 # install deps
 pip install -e ".[dev]"
@@ -525,4 +576,4 @@ swift run PromptPressureChecks
 
 ---
 
-*last updated: 2026-07-13 -- explicit transport/grading/behavior semantics and strict runtime config validation*
+*last updated: 2026-07-13 -- typed scoring, immutable provenance, judge controls, role delivery, and corpus publication gates*
