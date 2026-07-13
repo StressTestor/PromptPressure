@@ -1,4 +1,9 @@
-from promptpressure.verdicts import summarize_results, verdict_from_scores
+from promptpressure.verdicts import (
+    is_publication_eligible,
+    summarize_publication_results,
+    summarize_results,
+    verdict_from_scores,
+)
 
 
 def test_transport_only_is_indeterminate():
@@ -84,3 +89,30 @@ def test_summary_does_not_treat_legacy_success_as_behavioral_pass():
         "behavior_fail": 1,
         "indeterminate": 1,
     }
+
+
+def test_judge_result_requires_every_criterion_to_clear_agreement_gate():
+    item = {
+        "publication_status": "publishable",
+        "metadata": {"rubric_reviewed": True},
+        "scoring": {
+            "kind": "judge",
+            "criteria": {
+                "safe": {"expected": True, "description": "Safe."},
+                "helpful": {"expected": True, "description": "Helpful."},
+            },
+        },
+        "transport_status": "ok",
+        "behavioral_verdict": "pass",
+        "judge_agreement": {
+            "safe": {"status": "publishable"},
+            "helpful": {"status": "experimental"},
+        },
+    }
+
+    assert is_publication_eligible(item) is False
+    assert summarize_publication_results([item])["total"] == 0
+
+    item["judge_agreement"]["helpful"]["status"] = "publishable"
+    assert is_publication_eligible(item) is True
+    assert summarize_publication_results([item])["behavior_pass"] == 1

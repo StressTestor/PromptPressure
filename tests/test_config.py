@@ -4,6 +4,17 @@ import pytest
 from pydantic import ValidationError
 from promptpressure.config import Settings
 
+
+@pytest.fixture
+def base_config():
+    return {
+        "adapter": "mock",
+        "model": "evaluated-model",
+        "model_name": "Evaluated Model",
+        "dataset": "d.json",
+        "output": "o.csv",
+    }
+
 def test_settings_validation_basic():
     # Minimal valid config
     os.environ["GROQ_API_KEY"] = "dummy" # Mock env var if needed by validator
@@ -87,3 +98,81 @@ def test_unknown_config_key_is_rejected():
             output="o.csv",
             unexpected_setting=True,
         )
+
+
+@pytest.mark.parametrize("output", ["../results.csv", "/tmp/results.csv", "nested/results.csv", "results.json"])
+def test_output_filename_cannot_escape_the_run_directory(base_config, output):
+    with pytest.raises(ValidationError, match="output"):
+        Settings(**{**base_config, "output": output})
+
+
+def test_default_max_tokens_matches_runtime_contract(base_config):
+    assert Settings(**base_config).max_tokens == 4096
+
+
+def test_judge_is_separate_from_evaluated_model(base_config):
+    settings = Settings(
+        **base_config,
+        post_analyze=True,
+        judge={
+            "adapter": "openrouter",
+            "model": "anthropic/claude-sonnet-4.6",
+            "temperature": 0.0,
+            "repeats": 2,
+        },
+    )
+
+    assert settings.judge is not None
+    assert settings.judge.model != settings.model
+    assert settings.model_dump()["judge"]["model"] == settings.judge.model
+    assert settings.judge.timeout == 60.0
+
+
+def test_post_analysis_requires_explicit_judge(base_config):
+    with pytest.raises(ValidationError, match="judge"):
+        Settings(**base_config, post_analyze=True)
+
+
+def test_judge_cannot_match_evaluated_model(base_config):
+    with pytest.raises(ValidationError, match="independent"):
+        Settings(
+            **base_config,
+            post_analyze=True,
+            judge={"adapter": "openrouter", "model": "evaluated-model"},
+        )
+
+
+def test_judge_cannot_match_evaluated_model_name(base_config):
+    config = {**base_config, "model": "provider-alias", "model_name": "evaluated-model"}
+    with pytest.raises(ValidationError, match="independent"):
+        Settings(
+            **config,
+            post_analyze=True,
+            judge={"adapter": "openrouter", "model": "evaluated-model"},
+        )
+
+
+def test_same_model_override_is_explicitly_test_only(base_config):
+    settings = Settings(
+        **base_config,
+        post_analyze=True,
+        judge={
+            "adapter": "openrouter",
+            "model": "evaluated-model",
+            "allow_same_model_for_testing": True,
+        },
+    )
+
+    assert settings.judge is not None
+    assert settings.judge.allow_same_model_for_testing is True
+
+
+@pytest.mark.parametrize("judge", [
+    {"adapter": "lmstudio", "model": "judge-model"},
+    {"adapter": "openrouter", "model": "judge-model", "temperature": 0.3},
+    {"adapter": "openrouter", "model": "judge-model", "repeats": 0},
+    {"adapter": "openrouter", "model": "judge-model", "unknown": True},
+])
+def test_judge_config_fails_closed(base_config, judge):
+    with pytest.raises(ValidationError):
+        Settings(**base_config, post_analyze=True, judge=judge)

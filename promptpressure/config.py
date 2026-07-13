@@ -7,11 +7,26 @@ from pathlib import Path
 from typing import Dict, Optional, List, Literal
 
 from dotenv import load_dotenv
-from pydantic import Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load environment variables from .env file if it exists
 load_dotenv()
+
+
+class JudgeConfig(BaseModel):
+    """Independent, explicit configuration for LLM-as-judge grading."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    adapter: Literal["groq", "openrouter"]
+    model: str = Field(min_length=1)
+    temperature: float = Field(0.0, ge=0.0, le=0.2)
+    seed: Optional[int] = 0
+    repeats: int = Field(2, ge=1, le=5)
+    max_tokens: int = Field(2048, gt=0)
+    timeout: float = Field(60.0, gt=0, le=300.0)
+    allow_same_model_for_testing: bool = False
 
 
 class Settings(BaseSettings):
@@ -33,9 +48,12 @@ class Settings(BaseSettings):
     output: str = Field(..., description="Output filename for evaluation results")
     output_dir: str = Field("outputs", description="Directory for output files")
     temperature: float = Field(0.7, ge=0.0, le=2.0, description="Sampling temperature")
+    seed: Optional[int] = Field(None, description="Provider sampling seed when supported")
     timeout: int = Field(60, ge=1, le=3600, description="Request timeout in seconds")
-    max_tokens: int = Field(1024, ge=1, le=1_000_000, description="Maximum response tokens")
+    max_tokens: int = Field(4096, ge=1, le=1_000_000, description="Maximum response tokens")
     use_timestamp_output_dir: bool = Field(True, description="Create a timestamped output directory")
+    post_analyze: bool = Field(False, description="Whether to grade completed model responses")
+    judge: Optional[JudgeConfig] = Field(None, description="Independent LLM judge configuration")
 
     # Tier settings
     tier: Literal["smoke", "quick", "full", "deep"] = Field("quick", description="Run tier: smoke (<60s CI), quick (<10min), full (~1hr), deep (all)")
@@ -100,11 +118,32 @@ class Settings(BaseSettings):
             raise ValueError("lmstudio_endpoint must use http:// or https://")
         return value
 
+    @field_validator("output")
+    @classmethod
+    def validate_output_filename(cls, value: str) -> str:
+        """Keep generated result files inside the per-run output directory."""
+        path = Path(value)
+        if path.name != value or path.suffix.lower() != ".csv":
+            raise ValueError("output must be a relative .csv filename without directories")
+        return value
+
     @model_validator(mode='after')
     def validate_config(self) -> 'Settings':
         """Validate configuration integrity."""
         if not self.model:
             self.model = self.model_name
+
+        if self.post_analyze and self.judge is None:
+            raise ValueError("post analysis requires an explicit judge configuration")
+        if self.judge is not None and not self.judge.allow_same_model_for_testing:
+            judge_model = self.judge.model.strip().casefold()
+            evaluated_models = {
+                value.strip().casefold()
+                for value in (self.model, self.model_name)
+                if value
+            }
+            if judge_model in evaluated_models:
+                raise ValueError("judge model must be independent from the evaluated model")
 
         # Validate template directory
         template_path = Path(self.report_template_dir)

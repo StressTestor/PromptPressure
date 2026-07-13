@@ -31,15 +31,19 @@ async def generate_response(prompt, model_name="llama3-70b-8192", config=None, m
     data = {
         "model": model_name,
         "messages": messages if messages else [{"role": "user", "content": prompt}],
-        "temperature": config.get("temperature", 0.7) if config else 0.7
+        "temperature": config.get("temperature", 0.7) if config else 0.7,
+        "max_tokens": config.get("max_tokens", 4096) if config else 4096,
     }
+    if config and config.get("seed") is not None:
+        data["seed"] = config["seed"]
     endpoint = (config.get("groq_endpoint") if config and "groq_endpoint" in config else None) \
            or "https://api.groq.com/openai/v1/chat/completions"
     
     # Rate limiting
     await AsyncRateLimiter.wait("groq", rate=5.0, burst=10.0)
     
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    timeout = config.get("timeout", 60.0) if config else 60.0
+    async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.post(endpoint, headers=headers, json=data)
         response.raise_for_status()
         return response.json()["choices"][0]["message"]["content"]
