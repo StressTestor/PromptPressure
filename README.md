@@ -402,12 +402,7 @@ score responses automatically after evaluation:
 promptpressure --multi-config configs/config.yaml --post-analyze openrouter
 ```
 
-the grading pipeline uses XML boundary tags to prevent the evaluated model's response from influencing its own score (prompt injection defense).
-
-override the scoring model:
-```yaml
-scoring_model_name: anthropic/claude-3-haiku
-```
+the grading pipeline uses XML boundary tags to reduce the risk of the evaluated model's response influencing its own score. a typed judge config is not available yet, so the scoring model cannot currently be overridden in YAML.
 
 ---
 
@@ -417,10 +412,10 @@ scoring_model_name: anthropic/claude-3-haiku
 promptpressure --multi-config configs/config_mock.yaml --ci
 ```
 
-outputs a machine-readable JSON summary to stdout. exits 0 if all prompts pass, exits 1 on any failure.
+outputs a machine-readable JSON summary to stdout. the gate fails closed: exit 0 requires no transport errors, no behavioral failures, and no indeterminate behavioral grades. an ungraded run therefore exits 1 even when every request completed. transport completion by itself is not a behavioral pass.
 
 ```json
-{"total": 200, "passed": 200, "failed": 0, "errors": 0, "success": true}
+{"total": 200, "transport_ok": 200, "transport_error": 0, "behavior_pass": 0, "behavior_fail": 0, "indeterminate": 200, "success": false}
 ```
 
 ---
