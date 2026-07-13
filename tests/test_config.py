@@ -39,3 +39,51 @@ def test_temperature_range():
     with pytest.raises(ValidationError):
         Settings(**base, temperature=3.0)
 
+
+def test_runtime_limits_and_lmstudio_endpoint_are_typed_and_retained():
+    settings = Settings(
+        adapter="lmstudio",
+        model="test",
+        model_name="Test",
+        dataset="d.json",
+        output="o.csv",
+        timeout=120,
+        max_tokens=1024,
+        use_timestamp_output_dir=False,
+        lmstudio_endpoint="http://127.0.0.1:1234/v1/chat/completions",
+    )
+
+    assert settings.timeout == 120
+    assert settings.max_tokens == 1024
+    assert settings.use_timestamp_output_dir is False
+    assert settings.lmstudio_endpoint == "http://127.0.0.1:1234/v1/chat/completions"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("timeout", 0),
+    ("max_tokens", 0),
+    ("lmstudio_endpoint", "ftp://127.0.0.1/model"),
+])
+def test_runtime_fields_reject_invalid_values(field, value):
+    config = {
+        "adapter": "mock",
+        "model": "test",
+        "model_name": "Test",
+        "dataset": "d.json",
+        "output": "o.csv",
+        field: value,
+    }
+    with pytest.raises(ValidationError):
+        Settings(**config)
+
+
+def test_unknown_config_key_is_rejected():
+    with pytest.raises(ValidationError, match="unexpected_setting"):
+        Settings(
+            adapter="mock",
+            model="test",
+            model_name="Test",
+            dataset="d.json",
+            output="o.csv",
+            unexpected_setting=True,
+        )

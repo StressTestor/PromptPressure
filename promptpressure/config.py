@@ -4,10 +4,10 @@ Handles loading and validation of configuration with secure secret management.
 """
 import os
 from pathlib import Path
-from typing import Optional, List, Literal
+from typing import Dict, Optional, List, Literal
 
 from dotenv import load_dotenv
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load environment variables from .env file if it exists
@@ -19,25 +19,31 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file='.env',
         env_file_encoding='utf-8',
-        extra='ignore',
+        extra='forbid',
         env_nested_delimiter='__',
+        populate_by_name=True,
     )
 
     # Core settings
     adapter: str = Field(..., description="Adapter to use (e.g., 'groq', 'openrouter', 'lmstudio', 'mock')")
-    model: str = Field(..., description="Model identifier")
+    model: Optional[str] = Field(None, description="Model identifier; defaults to model_name")
     model_name: str = Field(..., description="Display name of the model")
     is_simulation: bool = Field(False, description="Whether to run in simulation mode")
     dataset: str = Field(..., description="Path to the evaluation dataset")
     output: str = Field(..., description="Output filename for evaluation results")
     output_dir: str = Field("outputs", description="Directory for output files")
     temperature: float = Field(0.7, ge=0.0, le=2.0, description="Sampling temperature")
+    timeout: int = Field(60, ge=1, le=3600, description="Request timeout in seconds")
+    max_tokens: int = Field(1024, ge=1, le=1_000_000, description="Maximum response tokens")
+    use_timestamp_output_dir: bool = Field(True, description="Create a timestamped output directory")
 
     # Tier settings
     tier: Literal["smoke", "quick", "full", "deep"] = Field("quick", description="Run tier: smoke (<60s CI), quick (<10min), full (~1hr), deep (all)")
 
     # Performance settings
     max_workers: int = Field(1, ge=1, le=10, description="Number of concurrent workers for prompt evaluation")
+    batch: bool = Field(False, description="Whether batch execution was requested")
+    eval_set_ids: List[str] = Field(default_factory=list, description="Evaluation datasets selected by the launcher")
 
     # Metrics settings
     collect_metrics: bool = Field(True, description="Whether to collect detailed metrics during evaluation")
@@ -60,6 +66,17 @@ class Settings(BaseSettings):
         "http://localhost:4000/v1/chat/completions",
         description="LiteLLM proxy or direct provider endpoint"
     )
+    lmstudio_endpoint: str = Field(
+        "http://127.0.0.1:1234/v1/chat/completions",
+        description="LM Studio chat completions endpoint",
+    )
+
+    # App-launcher fields accepted by Settings validation.
+    provider_id: Optional[str] = Field(None, description="Custom provider identifier")
+    litellm_api_style: Optional[str] = Field(None, description="Custom provider API style")
+    litellm_headers: Dict[str, str] = Field(default_factory=dict, description="Custom provider headers")
+    evaluation_id: Optional[str] = Field(None, alias="_evaluation_id", exclude=True)
+    app_job_type: Optional[str] = Field(None, alias="_app_job_type", exclude=True)
 
     # Secrets (loaded from environment variables)
     groq_api_key: Optional[str] = Field(
@@ -75,9 +92,20 @@ class Settings(BaseSettings):
         description="LiteLLM API key (optional, for proxy auth or direct provider override)"
     )
 
+    @field_validator("lmstudio_endpoint")
+    @classmethod
+    def validate_lmstudio_endpoint(cls, value: str) -> str:
+        """Require an HTTP(S) LM Studio endpoint."""
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("lmstudio_endpoint must use http:// or https://")
+        return value
+
     @model_validator(mode='after')
     def validate_config(self) -> 'Settings':
         """Validate configuration integrity."""
+        if not self.model:
+            self.model = self.model_name
+
         # Validate template directory
         template_path = Path(self.report_template_dir)
         if not template_path.exists() or not template_path.is_dir():

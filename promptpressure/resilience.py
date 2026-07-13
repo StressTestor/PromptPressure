@@ -20,15 +20,19 @@ def is_retryable(error):
 
 
 def classify_error(error):
-    """Classify an error as 'infra' (retryable/transient) or 'model' (real failure).
+    """Classify an error as 'infra' (environment/provider) or 'model'.
 
-    infra: rate limits, timeouts, connection failures, empty responses.
+    infra: rate limits, timeouts, connection failures, empty responses,
+    and billing or credit failures. Billing failures are not retryable.
     model: bad requests, auth errors, unexpected responses, anything else.
     """
     if is_retryable(error):
         return "infra"
     err_str = str(error).lower()
-    if any(x in err_str for x in ("timeout", "timed out", "connection", "empty response")):
+    if any(x in err_str for x in (
+        "timeout", "timed out", "connection", "empty response",
+        "402", "payment required", "billing", "credits",
+    )):
         return "infra"
     return "model"
 

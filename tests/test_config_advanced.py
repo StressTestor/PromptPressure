@@ -1,6 +1,7 @@
 import pytest
 import os
 from pathlib import Path
+import yaml
 from pydantic import ValidationError
 from promptpressure.config import Settings
 
@@ -53,3 +54,35 @@ class TestConfigAdvanced:
         }
         settings = Settings(**env)
         assert settings.groq_api_key == "gsk_fake_key"
+
+    @pytest.mark.parametrize("config_path", sorted(Path("configs").glob("*.yaml")))
+    def test_every_shipped_yaml_config_validates(self, config_path, monkeypatch):
+        monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk_test")
+        config = yaml.safe_load(config_path.read_text()) or {}
+
+        settings = Settings(**config)
+
+        assert settings.adapter == config["adapter"]
+        assert settings.model
+
+    def test_launcher_and_custom_provider_fields_remain_valid_under_strict_config(self):
+        settings = Settings(
+            adapter="litellm",
+            model="test-model",
+            model_name="Test Model",
+            dataset="evals_dataset.json",
+            eval_set_ids=["evals_dataset.json"],
+            output="results.csv",
+            batch=True,
+            _evaluation_id="eval-123",
+            _app_job_type="evaluation",
+            provider_id="custom-provider",
+            litellm_api_style="openai_chat",
+            litellm_headers={"X-Test": "value"},
+        )
+
+        assert settings.eval_set_ids == ["evals_dataset.json"]
+        assert settings.batch is True
+        assert settings.evaluation_id == "eval-123"
+        assert settings.app_job_type == "evaluation"
