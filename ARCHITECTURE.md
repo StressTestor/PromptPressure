@@ -45,6 +45,7 @@ PromptPressure/
 │   ├── database.py           # SQLAlchemy ORM models + init_db / get_db_session
 │   ├── batch.py              # batching / concurrency helpers
 │   ├── grading.py            # response grading logic
+│   ├── verdicts.py           # explicit transport, grading, and behavioral result semantics
 │   ├── metrics.py            # metric collection
 │   ├── per_turn_metrics.py   # per-turn metric tracking
 │   ├── rate_limit.py         # rate limiter
@@ -214,6 +215,19 @@ drift. it never touches the single-turn corpus.
   judge-vs-human + test-retest (+ optional judge-vs-judge); `report.py` renders
   `reports/drift-v0.1-method.md`.
 - calibration math is **pure stdlib** (no numpy/scipy) so it's auditable and dependency-free.
+
+### evaluation result semantics
+
+generation, grading, and behavioral judgment are separate states:
+
+- `success` is retained only as a legacy transport-compatibility field.
+- `transport_status` records `ok` or `error`.
+- `grading_status` records whether scoring ran, succeeded, failed, or was not applicable.
+- `behavioral_verdict` records `pass`, `fail`, or an indeterminate value.
+
+terminal, CI, generated reports, and the native output viewer must never infer a
+behavioral pass from transport completion. CI fails closed while behavioral results
+are indeterminate.
 
 ### macOS native workbench
 
@@ -511,4 +525,4 @@ swift run PromptPressureChecks
 
 ---
 
-*last updated: 2026-07-13 -- documented project-local remediation plans for evaluation integrity work*
+*last updated: 2026-07-13 -- explicit transport/grading/behavior semantics and strict runtime config validation*

@@ -36,6 +36,26 @@
             <div class="stat-value">{{ total_evals }}</div>
             <div class="stat-label">Total Prompts</div>
         </div>
+        <div class="stat-card">
+            <div class="stat-value">{{ summary.transport_ok }}</div>
+            <div class="stat-label">Transport OK</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value">{{ summary.transport_error }}</div>
+            <div class="stat-label">Transport error</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value">{{ summary.behavior_pass }}</div>
+            <div class="stat-label">Behavior pass</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value">{{ summary.behavior_fail }}</div>
+            <div class="stat-label">Behavior fail</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-value">{{ summary.indeterminate }}</div>
+            <div class="stat-label">Behavior indeterminate</div>
+        </div>
         {% if metrics.get('average_response_time') %}
         <div class="stat-card">
             <div class="stat-value">{{ "%.2f"|format(metrics['average_response_time']) }}s</div>
@@ -57,7 +77,8 @@
                 <th style="width: 5%">ID</th>
                 <th style="width: 30%">Prompt</th>
                 <th style="width: 40%">Response</th>
-                <th style="width: 25%">Scores/Criteria</th>
+                <th style="width: 15%">Outcome</th>
+                <th style="width: 10%">Scores/Criteria</th>
             </tr>
         </thead>
         <tbody>
@@ -69,6 +90,11 @@
 {{ tr.assistant or '[ERROR]' }}
 
 {% endfor %}{% else %}{{ item.get('response') }}{% endif %}</div></td>
+                <td>
+                    transport: {{ item.get('transport_status', 'unknown') }}<br>
+                    grading: {{ item.get('grading_status', 'not_run') }}<br>
+                    behavior: {{ item.get('behavioral_verdict') or 'indeterminate' }}
+                </td>
                 <td>
                     {% if item.get('scores') %}
                         {% for criterion, passed in item.get('scores').items() %}

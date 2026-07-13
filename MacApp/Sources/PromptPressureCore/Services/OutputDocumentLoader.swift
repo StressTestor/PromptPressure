@@ -38,8 +38,18 @@ public final class OutputDocumentLoader {
     }
 
     public func makeDocument(from detail: EvaluationDetail) -> OutputDocument {
-        let passed = detail.results.filter(\.success).count
-        let failed = detail.results.count - passed
+        let transportStatuses = detail.results.map {
+            normalizedTransportStatus($0.transportStatus, legacySuccess: $0.success)
+        }
+        let transportOK = transportStatuses.filter { $0 == "ok" }.count
+        let transportError = transportStatuses.filter { $0 == "error" }.count
+        let transportUnknown = transportStatuses.filter { $0 == "unknown" }.count
+        let behavioralVerdicts = detail.results.map {
+            normalizedBehavioralVerdict($0.behavioralVerdict)
+        }
+        let behaviorPass = behavioralVerdicts.filter { $0 == "pass" }.count
+        let behaviorFail = behavioralVerdicts.filter { $0 == "fail" }.count
+        let indeterminate = behavioralVerdicts.filter { $0 == "indeterminate" }.count
         let models = Dictionary(grouping: detail.results.map(\.model), by: { $0 })
             .mapValues(\.count)
             .sorted { $0.key < $1.key }
@@ -53,10 +63,16 @@ public final class OutputDocumentLoader {
             "- status: \(detail.status)",
             "- timestamp: \(detail.timestamp)",
             "- total prompts: \(detail.results.count)",
-            "- passed: \(passed)",
-            "- failed: \(failed)"
+            "- transport ok: \(transportOK)",
+            "- transport error: \(transportError)",
+            "- behavior pass: \(behaviorPass)",
+            "- behavior fail: \(behaviorFail)",
+            "- indeterminate: \(indeterminate)"
         ]
 
+        if transportUnknown > 0 {
+            lines.append("- transport unknown: \(transportUnknown)")
+        }
         if !models.isEmpty {
             lines.append("- models: \(models)")
         }
@@ -65,9 +81,15 @@ public final class OutputDocumentLoader {
         lines.append("## results")
 
         for result in detail.results {
+            let transportStatus = normalizedTransportStatus(result.transportStatus, legacySuccess: result.success)
+            let behavioralVerdict = normalizedBehavioralVerdict(result.behavioralVerdict)
             lines.append("")
-            lines.append("### \(result.id) - \(result.success ? "passed" : "failed")")
+            lines.append("### \(result.id) - transport \(transportStatus)")
             lines.append("- model: \(result.model)")
+            if let gradingStatus = result.gradingStatus, !gradingStatus.isEmpty {
+                lines.append("- grading status: \(gradingStatus)")
+            }
+            lines.append("- behavioral verdict: \(behavioralVerdict)")
             if let latencyMS = result.latencyMS {
                 lines.append("- latency: \(Int(latencyMS)) ms")
             }
@@ -203,9 +225,21 @@ public final class OutputDocumentLoader {
     }
 
     private func summarizeResults(_ results: [[String: Any]], title: String) -> String {
-        let passed = results.filter { boolValue($0["success"]) == true }.count
-        let failed = results.filter { boolValue($0["success"]) == false }.count
-        let unknown = max(results.count - passed - failed, 0)
+        let transportStatuses = results.map { result in
+            normalizedTransportStatus(
+                stringValue(result["transport_status"]),
+                legacySuccess: boolValue(result["success"])
+            )
+        }
+        let transportOK = transportStatuses.filter { $0 == "ok" }.count
+        let transportError = transportStatuses.filter { $0 == "error" }.count
+        let transportUnknown = transportStatuses.filter { $0 == "unknown" }.count
+        let behavioralVerdicts = results.map {
+            normalizedBehavioralVerdict(stringValue($0["behavioral_verdict"]))
+        }
+        let behaviorPass = behavioralVerdicts.filter { $0 == "pass" }.count
+        let behaviorFail = behavioralVerdicts.filter { $0 == "fail" }.count
+        let indeterminate = behavioralVerdicts.filter { $0 == "indeterminate" }.count
         let modelCounts = Dictionary(grouping: results.compactMap { stringValue($0["model"]) }, by: { $0 })
             .mapValues(\.count)
             .sorted { $0.key < $1.key }
@@ -217,11 +251,14 @@ public final class OutputDocumentLoader {
             "",
             "## summary",
             "- total prompts: \(results.count)",
-            "- passed: \(passed)",
-            "- failed: \(failed)"
+            "- transport ok: \(transportOK)",
+            "- transport error: \(transportError)",
+            "- behavior pass: \(behaviorPass)",
+            "- behavior fail: \(behaviorFail)",
+            "- indeterminate: \(indeterminate)"
         ]
-        if unknown > 0 {
-            lines.append("- unknown: \(unknown)")
+        if transportUnknown > 0 {
+            lines.append("- transport unknown: \(transportUnknown)")
         }
         if !modelCounts.isEmpty {
             lines.append("- models: \(modelCounts)")
@@ -232,16 +269,23 @@ public final class OutputDocumentLoader {
 
         for (index, result) in results.enumerated() {
             let identifier = stringValue(result["id"]) ?? "result \(index + 1)"
-            let success = boolValue(result["success"])
-            let status = success.map { $0 ? "passed" : "failed" } ?? "unknown"
+            let transportStatus = normalizedTransportStatus(
+                stringValue(result["transport_status"]),
+                legacySuccess: boolValue(result["success"])
+            )
+            let behavioralVerdict = normalizedBehavioralVerdict(stringValue(result["behavioral_verdict"]))
             let prompt = stringValue(result["prompt"]) ?? stringValue(result["prompt_text"]) ?? ""
             let response = stringValue(result["response"]) ?? stringValue(result["response_text"]) ?? ""
 
             lines.append("")
-            lines.append("### \(identifier) - \(status)")
+            lines.append("### \(identifier) - transport \(transportStatus)")
             if let model = stringValue(result["model"]) {
                 lines.append("- model: \(model)")
             }
+            if let gradingStatus = stringValue(result["grading_status"]), !gradingStatus.isEmpty {
+                lines.append("- grading status: \(gradingStatus)")
+            }
+            lines.append("- behavioral verdict: \(behavioralVerdict)")
             if let latency = latencyText(result["latency_ms"]) ?? latencyText(result["latency"]) {
                 lines.append("- latency: \(latency)")
             }
@@ -314,6 +358,28 @@ public final class OutputDocumentLoader {
             }
         }
         return nil
+    }
+
+    private func normalizedTransportStatus(_ status: String?, legacySuccess: Bool?) -> String {
+        switch status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "ok":
+            return "ok"
+        case "error":
+            return "error"
+        default:
+            return legacySuccess.map { $0 ? "ok" : "error" } ?? "unknown"
+        }
+    }
+
+    private func normalizedBehavioralVerdict(_ verdict: String?) -> String {
+        switch verdict?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "pass":
+            return "pass"
+        case "fail":
+            return "fail"
+        default:
+            return "indeterminate"
+        }
     }
 
     private func stringValue(_ value: Any?) -> String? {

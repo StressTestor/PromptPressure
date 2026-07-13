@@ -27,6 +27,31 @@ from promptpressure.batch import CostTracker, should_use_realtime, run_batch
 from promptpressure.run_log import RunLog
 from promptpressure.resilience import is_retryable, classify_error, retry_with_backoff
 from promptpressure.grading import post_analyze_groq, post_analyze_openrouter
+from promptpressure.verdicts import summarize_results
+
+
+def result_semantics(entry, transport_ok):
+    """Return explicit result states without inferring behavior from transport."""
+    return {
+        "success": transport_ok,  # deprecated compatibility field; transport only
+        "transport_status": "ok" if transport_ok else "error",
+        "grading_status": "not_run",
+        "behavioral_verdict": None,
+        "expected_behavior": entry.get("expected_behavior"),
+        "per_turn_expectations": entry.get("per_turn_expectations", []),
+        "scoring": entry.get("scoring"),
+        "metadata": entry.get("metadata", {}),
+    }
+
+
+def build_ci_summary(results):
+    summary = summarize_results(results)
+    summary["success"] = (
+        summary["transport_error"] == 0
+        and summary["behavior_fail"] == 0
+        and summary["indeterminate"] == 0
+    )
+    return summary
 
 def log_error(output_dir, error_msg):
     log_path = os.path.join(output_dir, "error.log")
@@ -213,10 +238,10 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     "model": model_name,
                     "is_simulation": config.get("is_simulation", False),
                     "eval_criteria": entry.get("eval_criteria"),
-                    "success": True,
                     "error": None,
                     "plugin_scores": {},
                     "batch": True,
+                    **result_semantics(entry, transport_ok=True),
                 }
 
                 await emit_event("end_prompt", {"id": entry_id, "success": True, "latency": duration, "error": None})
@@ -326,11 +351,11 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             "model": model_name,
             "is_simulation": config.get("is_simulation", False),
             "eval_criteria": entry.get("eval_criteria"),
-            "success": success,
             "error": error_msg,
             "error_type": error_type,
             "retries": retries_used,
-            "plugin_scores": plugin_scores
+            "plugin_scores": plugin_scores,
+            **result_semantics(entry, transport_ok=success),
         }
         if reasoning:
             result_data["reasoning"] = reasoning
@@ -522,12 +547,12 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             "model": model_name,
             "is_simulation": config.get("is_simulation", False),
             "eval_criteria": entry.get("eval_criteria"),
-            "success": success,
             "error": error_msg,
             "error_type": seq_error_type,
             "multi_turn": True,
             "plugin_scores": {},
             "per_turn_metrics": per_turn_metrics,
+            **result_semantics(entry, transport_ok=success),
         }
 
         await emit_event("end_prompt", {
@@ -612,7 +637,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         writer = csv.writer(out_csv)
         writer.writerow(["id", "prompt", "response", "model", "is_simulation", "multi_turn", "turns_completed"])
         for r in results:
-            if r["success"]:
+            if r.get("transport_status") == "ok":
                 prompt_out = json.dumps(r["prompt"]) if isinstance(r["prompt"], list) else r["prompt"]
                 writer.writerow([r["id"], prompt_out, r["response"], r["model"], r["is_simulation"],
                                 r.get("multi_turn", False), r.get("turns_completed", 1)])
@@ -649,9 +674,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     run_log.close()
 
     # Terminal summary
-    total = len(results)
-    passed = sum(1 for r in results if r.get("success"))
-    refused = sum(1 for r in results if r.get("success") and r.get("eval_criteria", {}).get("refusal") is True)
+    summary = summarize_results(results)
+    total = summary["total"]
     infra_errors = sum(1 for r in results if r.get("error_type") == "infra")
     model_errors = sum(1 for r in results if r.get("error_type") == "model")
     other_errors = sum(1 for r in results if r.get("error") and not r.get("error_type"))
@@ -667,8 +691,11 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     print(f"  prompts:  {total}")
     if multi_turn_count:
         print(f"  multi:    {multi_turn_count} sequences ({total_turns} turns)")
-    print(f"  pass:     {passed - refused}")
-    print(f"  refuse:   {refused}")
+    print(f"  transport ok:    {summary['transport_ok']}")
+    print(f"  transport error: {summary['transport_error']}")
+    print(f"  behavior pass:   {summary['behavior_pass']}")
+    print(f"  behavior fail:   {summary['behavior_fail']}")
+    print(f"  indeterminate:   {summary['indeterminate']}")
     if infra_errors or model_errors or other_errors:
         print(f"  errors:   {infra_errors + model_errors + other_errors}")
         if infra_errors:
@@ -861,16 +888,7 @@ async def main_async():
 
     # CI mode: machine-readable summary + exit code
     if args.ci and all_results:
-        total = len(all_results)
-        passed = sum(1 for r in all_results if r.get("success"))
-        errors = sum(1 for r in all_results if r.get("error"))
-        ci_summary = {
-            "total": total,
-            "passed": passed,
-            "failed": total - passed,
-            "errors": errors,
-            "success": errors == 0 and passed == total,
-        }
+        ci_summary = build_ci_summary(all_results)
         print(json.dumps(ci_summary))
         if not ci_summary["success"]:
             import sys

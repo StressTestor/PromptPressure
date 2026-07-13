@@ -5,6 +5,8 @@ from typing import Dict, List, Any
 from pathlib import Path
 import jinja2
 
+from promptpressure.verdicts import summarize_results
+
 class ReportGenerator:
     def __init__(self, output_dir: str, config: Dict[str, Any]):
         self.output_dir = output_dir
@@ -65,11 +67,7 @@ class ReportGenerator:
                 if item.get('id') in score_map:
                     item['scores'] = score_map[item['id']]
 
-        # Calculate summary stats
-        total = len(results)
-        # Assuming simple pass/fail isn't directly available unless we have scores.
-        # If we have scores, we can calculate a "pass" if all boolean flags are true?
-        # For now, let's just pass the raw data and let the template decide or calculate simple stats here.
+        summary = summarize_results(results)
         
         return {
             "timestamp": datetime.now(),
@@ -77,7 +75,8 @@ class ReportGenerator:
             "results": results,
             "metrics": metrics or {},
             "analysis_available": bool(analysis),
-            "total_evals": total
+            "total_evals": summary["total"],
+            "summary": summary,
         }
 
     def _generate_html(self, data):
