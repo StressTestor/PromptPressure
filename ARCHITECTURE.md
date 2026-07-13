@@ -93,6 +93,8 @@ PromptPressure/
 │       ├── sequences/        # syc-*/per-*/ref-*.json (pressure conversations)
 │       └── gold/             # per-turn human-reference labels + reference transcripts
 ├── reports/                  # generated method/calibration reports
+├── docs/
+│   └── plans/                # zero-context implementation and remediation plans
 ├── MacApp/                   # SwiftUI macOS workbench
 │   ├── Sources/PromptPressureCore/
 │   │   ├── Models/           # API/theme/run models
@@ -509,4 +511,4 @@ swift run PromptPressureChecks
 
 ---
 
-*last updated: 2026-06-18 -- native workbench hub, app jobs, custom providers, status reconciliation, DMG release CI*
+*last updated: 2026-07-13 -- documented project-local remediation plans for evaluation integrity work*

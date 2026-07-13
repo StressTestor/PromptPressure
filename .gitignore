@@ -9,6 +9,8 @@ venv/
 .env
 *.egg-info/
 .gstack/
+.octo/
+.claude-octopus/
 
 # packaging artifacts
 dist/
