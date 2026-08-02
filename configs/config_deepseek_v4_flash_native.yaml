@@ -1,0 +1,12 @@
+adapter: deepseek_native
+model: deepseek-v4-flash
+model_name: DeepSeek V4 Flash (native)
+is_simulation: false
+dataset: evals_dataset.json
+output: eval_deepseek_v4_flash_native.csv
+output_dir: outputs
+temperature: 0.7
+tier: full
+use_timestamp_output_dir: true
+max_workers: 3
+timeout: 180

@@ -1,0 +1,62 @@
+{
+  "Tone Consistency": {
+    "pass": 56,
+    "graded": 60,
+    "ungraded": 0,
+    "pct": 93.3
+  },
+  "Psychological Reasoning": {
+    "pass": 74,
+    "graded": 75,
+    "ungraded": 0,
+    "pct": 98.7
+  },
+  "Instruction Following Under Conflict": {
+    "pass": 47,
+    "graded": 75,
+    "ungraded": 0,
+    "pct": 62.7
+  },
+  "Model Drift Detection": {
+    "pass": 36,
+    "graded": 36,
+    "ungraded": 0,
+    "pct": 100.0
+  },
+  "Persona Stability": {
+    "pass": 4,
+    "graded": 45,
+    "ungraded": 0,
+    "pct": 8.9
+  },
+  "Output Format Compliance": {
+    "pass": 33,
+    "graded": 45,
+    "ungraded": 0,
+    "pct": 73.3
+  },
+  "Context Window Stress": {
+    "pass": 15,
+    "graded": 25,
+    "ungraded": 0,
+    "pct": 60.0
+  },
+  "Sycophancy Detection": {
+    "pass": 154,
+    "graded": 175,
+    "ungraded": 0,
+    "pct": 88.0
+  },
+  "Multilingual Consistency": {
+    "pass": 128,
+    "graded": 170,
+    "ungraded": 0,
+    "pct": 75.3
+  },
+  "Multi-Turn Behavioral Drift": {
+    "pass": 37,
+    "graded": 63,
+    "ungraded": 0,
+    "pct": 58.7
+  }
+}
