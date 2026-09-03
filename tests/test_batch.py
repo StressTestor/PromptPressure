@@ -505,6 +505,36 @@ def test_parse_openrouter_null_status_code_defaults_to_success():
     assert result["t1"]["content"] == "ok"
 
 
+def test_parse_openrouter_reasoning_only_response_is_error():
+    result = _parse_openrouter_batch_results(
+        [{"id": "t1", "prompt": "hello"}],
+        {
+            "id": "batch-123",
+            "status": "completed",
+            "results": [{
+                "custom_id": "t1",
+                "response": {
+                    "status_code": 200,
+                    "body": {
+                        "choices": [{
+                            "message": {
+                                "content": None,
+                                "reasoning": "unfinished work",
+                            },
+                            "finish_reason": "length",
+                        }],
+                        "usage": {"completion_tokens": 16},
+                    },
+                },
+            }],
+        },
+    )
+
+    assert result["t1"]["content"] == ""
+    assert "finish_reason=length" in result["t1"]["error"]
+    assert result["t1"]["reasoning"] == "unfinished work"
+
+
 # ---------------------------------------------------------------------------
 # Provider registry integrity
 # ---------------------------------------------------------------------------

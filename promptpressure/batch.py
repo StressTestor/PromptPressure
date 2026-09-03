@@ -359,8 +359,25 @@ def _parse_openrouter_batch_results(entries, batch):
             }
             continue
         message = choices[0].get("message") or {}
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            finish_reason = choices[0].get("finish_reason") or "unknown"
+            parsed[custom_id] = {
+                "content": "",
+                "error": (
+                    "batch response returned no assistant content "
+                    f"(finish_reason={finish_reason})"
+                ),
+                "reasoning": message.get("reasoning")
+                or message.get("reasoning_content")
+                or "",
+                "reasoning_details": message.get("reasoning_details") or [],
+                "usage": body.get("usage") or {},
+                "batch_id": batch_id,
+            }
+            continue
         parsed[custom_id] = {
-            "content": message.get("content") or "",
+            "content": content,
             "reasoning": message.get("reasoning") or message.get("reasoning_content") or "",
             "reasoning_details": message.get("reasoning_details") or [],
             "usage": body.get("usage") or {},

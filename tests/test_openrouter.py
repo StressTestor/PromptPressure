@@ -150,3 +150,43 @@ async def test_wait_for_preserves_openrouter_diagnostics_via_return_value():
     assert diagnostics["reasoning"] == "work"
     assert diagnostics["reasoning_details"][0]["text"] == "work"
     assert diagnostics["usage"]["completion_tokens"] == 2
+
+
+@pytest.mark.asyncio
+async def test_openrouter_rejects_reasoning_only_response(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "choices": [{
+                    "message": {"content": None, "reasoning": "unfinished work"},
+                    "finish_reason": "length",
+                }]
+            }
+
+    class Client:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, endpoint, headers, json):
+            return Response()
+
+    async def no_wait(*args, **kwargs):
+        return None
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(openrouter_adapter.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(openrouter_adapter.AsyncRateLimiter, "wait", no_wait)
+
+    with pytest.raises(ValueError, match="finish_reason=length"):
+        await openrouter_adapter.generate_response(
+            "hello", "google/gemini-3.8-flash", {"max_tokens": 16}
+        )

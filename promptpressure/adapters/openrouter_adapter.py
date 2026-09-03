@@ -83,4 +83,10 @@ async def generate_response(prompt, model_name="openai/gpt-oss-20b:free", config
         _last_reasoning_details.set(message.get("reasoning_details") or [])
         _last_usage.set(result.get("usage") or {})
         content = message.get("content")
-        return content if content is not None else ""
+        if not isinstance(content, str) or not content.strip():
+            finish_reason = choices[0].get("finish_reason") or "unknown"
+            raise ValueError(
+                "empty response: no assistant content returned "
+                f"(model={model_name}, finish_reason={finish_reason})"
+            )
+        return content
