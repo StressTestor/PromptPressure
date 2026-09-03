@@ -42,7 +42,7 @@ def test_evaluate_rejects_both_config_and_launcher(client):
 def test_evaluate_with_launcher_request_returns_run_id(client, monkeypatch):
     # Stub the suite runner so we don't actually call any adapters
     import promptpressure.api
-    async def fake_run_evaluation_suite(config_dict, adapter):
+    async def fake_run_evaluation_suite(config_dict, adapter, batch_mode=False):
         cb = config_dict.get("_callback")
         if cb:
             await cb("progress", "1/1")
@@ -65,7 +65,7 @@ def test_evaluate_with_launcher_request_returns_run_id(client, monkeypatch):
 def test_evaluate_with_config_dict_returns_run_id(client, monkeypatch):
     """Legacy {config: {...}} path must still validate and dispatch."""
     import promptpressure.api
-    async def fake_run_evaluation_suite(config_dict, adapter):
+    async def fake_run_evaluation_suite(config_dict, adapter, batch_mode=False):
         pass
     monkeypatch.setattr(promptpressure.api, "run_evaluation_suite", fake_run_evaluation_suite)
 
@@ -287,7 +287,7 @@ async def test_run_eval_background_publishes_error_on_systemexit(monkeypatch):
     publishes event:error with a descriptive payload."""
     import promptpressure.api as api
 
-    async def fake_suite(config_dict, adapter):
+    async def fake_suite(config_dict, adapter, batch_mode=False):
         import sys
         sys.exit(1)
     monkeypatch.setattr(api, "run_evaluation_suite", fake_suite)
@@ -316,7 +316,7 @@ async def test_run_eval_background_json_encodes_dict_payloads(monkeypatch):
     import promptpressure.api as api
     import json as _json
 
-    async def fake_suite(config_dict, adapter):
+    async def fake_suite(config_dict, adapter, batch_mode=False):
         cb = config_dict["_callback"]
         await cb("start_prompt", {"id": "tc_001", "prompt": "x"})
         await cb("end_prompt", {"id": "tc_001", "success": True, "latency": 0.5})
@@ -354,7 +354,7 @@ async def test_run_eval_background_passes_string_payloads_through(monkeypatch):
     frontend doesn't see double-encoded strings."""
     import promptpressure.api as api
 
-    async def fake_suite(config_dict, adapter):
+    async def fake_suite(config_dict, adapter, batch_mode=False):
         cb = config_dict["_callback"]
         await cb("progress", "1/45")
 
@@ -370,3 +370,21 @@ async def test_run_eval_background_passes_string_payloads_through(monkeypatch):
 
     progress_evt = next(e for e in events if e["event"] == "progress")
     assert progress_evt["data"] == "1/45"  # not '"1/45"'
+
+
+@pytest.mark.asyncio
+async def test_run_eval_background_forwards_batch_mode(monkeypatch):
+    import promptpressure.api as api
+
+    captured = {}
+
+    async def fake_suite(config_dict, adapter, batch_mode=False):
+        captured["batch_mode"] = batch_mode
+
+    monkeypatch.setattr(api, "run_evaluation_suite", fake_suite)
+    api.bus.start("test-batch-mode")
+    await api.run_eval_background(
+        "test-batch-mode", {"adapter": "openrouter", "batch": True}
+    )
+
+    assert captured["batch_mode"] is True

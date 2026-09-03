@@ -375,7 +375,7 @@ both adapters check if the CLI tool is installed before running and give a clear
 
 ## batch mode
 
-batch is the default for full and deep tier runs through the litellm adapter. single-turn entries route through the provider's batch API automatically (50% off for anthropic and google). real-time is the exception, not the default.
+batch is the default for full and deep tier runs through the litellm adapter. OpenRouter batch routes opt in with `batch: true` plus an explicit `batch_route`. independent single-turn entries use the provider batch API; dependent multi-turn entries remain real-time.
 
 ```bash
 # batch is automatic for full/deep + litellm
@@ -386,18 +386,23 @@ promptpressure --no-batch --tier full --multi-config configs/config_litellm_sonn
 
 # smoke/quick tiers always use real-time (no batch overhead for small runs)
 promptpressure --quick --multi-config configs/config_litellm_sonnet.yaml
+
+# OpenRouter Batch API for eligible single-turn entries; no silent fallback
+promptpressure --multi-config configs/config_openrouter_gemini_3_8_flash_batch.yaml
 ```
 
 entries that always use real-time regardless of flags:
 - multi-turn sequences (each turn depends on the previous response)
 - deepseek R1 (reasoning tokens don't survive batch responses)
 - providers without batch support (deepseek-chat, groq, ollama)
-- providers without batch API (openrouter, groq, ollama)
+- OpenRouter models without an explicit `batch_route`
 
-| entry type | anthropic | google/gemini | xai/grok | deepseek R1 | deepseek-chat | openrouter |
-|-----------|-----------|---------------|----------|-------------|---------------|------------|
-| single-turn | batch (50% off) | batch (50% off) | batch (50% off) | real-time | real-time | real-time |
-| multi-turn | real-time | real-time | real-time | real-time | real-time | real-time |
+| entry type | anthropic | direct google/gemini | xai/grok | deepseek R1 | deepseek-chat | OpenRouter batch route |
+|-----------|-----------|----------------------|----------|-------------|---------------|------------------------|
+| single-turn | batch (50% off) | real-time | batch (50% off) | real-time | real-time | batch (50% off) |
+| multi-turn | real-time | real-time | real-time | real-time | real-time | real-time base model |
+
+OpenRouter retains batch inputs and results for 30 days. The run directory stores `openrouter_batch.json` as a durable submission/status receipt. Set `batch_fallback_realtime: false` when price and route identity must fail closed.
 
 cost tracking: litellm responses include token usage. the eval runner computes per-model cost via `litellm.completion_cost()` and saves to `outputs/<timestamp>/cost.json`.
 

@@ -10,4 +10,3 @@ tier: full
 use_timestamp_output_dir: true
 max_workers: 3
 timeout: 240
-usage_log: /dev/shm/pp_sonnet5_usage.jsonl

@@ -156,8 +156,9 @@ def test_app_providers_loads_valid_and_reports_invalid(client):
 def test_app_evaluation_job_completes_with_authoritative_status(client, monkeypatch):
     captured = {}
 
-    async def fake_suite(config_dict, adapter):
+    async def fake_suite(config_dict, adapter, batch_mode=False):
         captured["config"] = dict(config_dict)
+        captured["batch_mode"] = batch_mode
         callback = config_dict["_callback"]
         await callback("start_prompt", {"current": 1, "total": 2, "id": "a"})
         await callback("end_prompt", {"current": 1, "total": 2, "id": "a", "success": True})
@@ -184,8 +185,32 @@ def test_app_evaluation_job_completes_with_authoritative_status(client, monkeypa
     assert captured["config"]["dataset"] == "evals_dataset.json"
 
 
+def test_app_openrouter_batch_job_pins_catalog_route(client, monkeypatch):
+    captured = {}
+
+    async def fake_suite(config_dict, adapter, batch_mode=False):
+        captured["config"] = dict(config_dict)
+        captured["batch_mode"] = batch_mode
+        return [], str(Path(config_dict["output_dir"]) / "mock-output")
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(api_module, "run_evaluation_suite", fake_suite)
+    response = client.post("/app/jobs/evaluations", json={
+        "provider": "openrouter",
+        "model": "google/gemini-3.8-flash:batch",
+        "eval_set_ids": ["evals_dataset.json"],
+        "batch": True,
+    })
+
+    assert response.status_code == 200
+    assert captured["batch_mode"] is True
+    assert captured["config"]["model"] == "google/gemini-3.8-flash"
+    assert captured["config"]["batch_route"] == "google/gemini-3.8-flash:batch"
+    assert captured["config"]["batch_fallback_realtime"] is False
+
+
 def test_app_job_terminal_event_replays_after_completion(client, monkeypatch):
-    async def fake_suite(config_dict, adapter):
+    async def fake_suite(config_dict, adapter, batch_mode=False):
         await config_dict["_callback"]("end_prompt", {"current": 1, "total": 1, "id": "a"})
 
     monkeypatch.setattr(api_module, "run_evaluation_suite", fake_suite)
@@ -240,7 +265,7 @@ def test_risky_operations_require_confirmation(client):
 async def test_cancelled_background_run_publishes_cancelled(monkeypatch):
     import promptpressure.api as api
 
-    async def slow_suite(config_dict, adapter):
+    async def slow_suite(config_dict, adapter, batch_mode=False):
         await asyncio.sleep(60)
 
     monkeypatch.setattr(api, "run_evaluation_suite", slow_suite)

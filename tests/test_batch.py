@@ -8,13 +8,17 @@ import asyncio
 from unittest.mock import patch, AsyncMock, MagicMock
 
 from promptpressure.batch import (
+    BatchAcceptedError,
     CostTracker,
+    entry_messages,
     get_provider_for_model,
     get_batch_support,
+    is_dependent_sequence,
     should_use_realtime,
     run_batch,
     BATCH_PROVIDERS,
     _MODEL_PROVIDER_MAP,
+    _parse_openrouter_batch_results,
 )
 
 
@@ -71,9 +75,10 @@ class TestGetBatchSupport:
         status, info = get_batch_support("gemini-3-flash-preview")
         assert status == "none"
 
-    def test_openrouter_is_none(self):
+    def test_openrouter_is_active(self):
         status, info = get_batch_support("gpt-4o")
-        assert status == "none"
+        assert status == "active"
+        assert info["method"] == "openrouter_batch_api"
 
     def test_deepseek_is_none(self):
         status, info = get_batch_support("deepseek-chat")
@@ -101,6 +106,30 @@ class TestShouldUseRealtime:
         entry = {"id": "t1", "prompt": [{"role": "user", "content": "hi"}]}
         assert should_use_realtime(entry, "claude-sonnet-4-6") is True
 
+    def test_openrouter_system_and_one_user_can_batch(self):
+        entry = {"id": "t1", "prompt": [
+            {"role": "system", "content": "contract"},
+            {"role": "user", "content": "hello"},
+        ]}
+        config = {
+            "adapter": "openrouter",
+            "batch_route": "google/gemini-3.8-flash:batch",
+        }
+        assert should_use_realtime(entry, "google/gemini-3.8-flash", config) is False
+        assert entry_messages(entry) == entry["prompt"]
+
+    def test_openrouter_two_user_turns_remain_realtime(self):
+        entry = {"id": "t1", "prompt": [
+            {"role": "user", "content": "first"},
+            {"role": "user", "content": "second"},
+        ]}
+        config = {
+            "adapter": "openrouter",
+            "batch_route": "google/gemini-3.8-flash:batch",
+        }
+        assert is_dependent_sequence(entry) is True
+        assert should_use_realtime(entry, "google/gemini-3.8-flash", config) is True
+
     def test_deepseek_r1_always_realtime(self):
         entry = {"id": "t1", "prompt": "hello"}
         assert should_use_realtime(entry, "deepseek-r1") is True
@@ -117,6 +146,16 @@ class TestShouldUseRealtime:
     def test_openrouter_realtime_no_batch(self):
         entry = {"id": "t1", "prompt": "hello"}
         assert should_use_realtime(entry, "gpt-4o") is True
+
+    def test_openrouter_batch_route_batches_single_turn(self):
+        entry = {"id": "t1", "prompt": "hello"}
+        config = {
+            "adapter": "openrouter",
+            "batch_route": "google/gemini-3.8-flash:batch",
+        }
+        assert should_use_realtime(
+            entry, "google/gemini-3.8-flash", config
+        ) is False
 
     def test_unknown_model_realtime(self):
         entry = {"id": "t1", "prompt": "hello"}
@@ -161,6 +200,14 @@ class TestCostTracker:
         s = ct.summary()
         assert s["per_model"]["test-model"]["requests"] == 1
 
+    def test_record_authoritative_provider_batch_cost(self):
+        ct = CostTracker()
+        ct.record_provider_cost("test-model", 0.0042, 3)
+        assert ct.summary()["per_model"]["test-model"] == {
+            "cost_usd": 0.0042,
+            "requests": 3,
+        }
+
 
 # ---------------------------------------------------------------------------
 # run_batch dispatch
@@ -196,6 +243,266 @@ class TestRunBatch:
             result = await run_batch(entries, "grok-4.20-reasoning", {})
             mock.assert_called_once()
             assert "t1" in result
+
+    @pytest.mark.asyncio
+    async def test_openrouter_dispatch(self):
+        entries = [{"id": "t1", "prompt": "hello"}]
+        config = {
+            "adapter": "openrouter",
+            "batch_route": "google/gemini-3.8-flash:batch",
+        }
+        with patch("promptpressure.batch._run_openrouter_batch", new_callable=AsyncMock) as mock:
+            mock.return_value = {"t1": {"content": "hi", "usage": {}}}
+            result = await run_batch(
+                entries, "google/gemini-3.8-flash", config
+            )
+            mock.assert_called_once()
+            assert "t1" in result
+
+
+def test_parse_openrouter_batch_results_preserves_provenance_and_reasoning():
+    entries = [{"id": "t1", "prompt": "hello"}]
+    batch = {
+        "id": "batch-123",
+        "status": "completed",
+        "usage": {"cost": 0.0042},
+        "results": [{
+            "custom_id": "t1",
+            "response": {
+                "status_code": 200,
+                "body": {
+                    "choices": [{"message": {
+                        "content": "hi",
+                        "reasoning_details": [{"type": "reasoning.text", "text": "work"}],
+                    }}],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+                },
+            },
+        }],
+    }
+
+    result = _parse_openrouter_batch_results(entries, batch)
+
+    assert result["t1"]["content"] == "hi"
+    assert result["t1"]["batch_id"] == "batch-123"
+    assert result["t1"]["reasoning_details"][0]["text"] == "work"
+    assert result["__batch_metadata__"]["usage"]["cost"] == 0.0042
+
+
+def test_parse_openrouter_batch_results_marks_missing_item():
+    result = _parse_openrouter_batch_results(
+        [{"id": "missing", "prompt": "hello"}],
+        {"id": "batch-123", "status": "completed", "results": []},
+    )
+
+    assert "without a result" in result["missing"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_openrouter_batch_submits_base_model_without_temperature(monkeypatch):
+    from promptpressure import batch as batch_module
+
+    captured = {}
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    class Client:
+        def __init__(self, timeout):
+            captured["timeout"] = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, endpoint, headers, json):
+            captured.update(endpoint=endpoint, payload=json)
+            return Response({"id": "batch-123", "status": "validating"})
+
+        async def get(self, endpoint, headers):
+            captured["poll_endpoint"] = endpoint
+            return Response({
+                "id": "batch-123",
+                "status": "completed",
+                "usage": {"cost": 0.0042},
+                "results": [{
+                    "custom_id": "t1",
+                    "response": {
+                        "status_code": 200,
+                        "body": {"choices": [{"message": {"content": "hi"}}]},
+                    },
+                }],
+            })
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(batch_module.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(batch_module.asyncio, "sleep", no_sleep)
+    result = await batch_module._run_openrouter_batch(
+        [{"id": "t1", "prompt": "hello"}],
+        "google/gemini-3.8-flash",
+        {
+            "adapter": "openrouter",
+            "batch_route": "google/gemini-3.8-flash:batch",
+            "batch_fallback_realtime": False,
+            "omit_temperature": True,
+            "max_tokens": 128,
+            "timeout": 45,
+            "batch_poll_interval": 1,
+        },
+    )
+
+    assert captured["endpoint"] == "https://openrouter.ai/api/beta/batches"
+    assert captured["payload"]["model"] == "google/gemini-3.8-flash"
+    body = captured["payload"]["requests"][0]["body"]
+    assert body["model"] == "google/gemini-3.8-flash"
+    assert "temperature" not in body
+    assert result["t1"]["content"] == "hi"
+    assert result["__batch_metadata__"]["usage"]["cost"] == 0.0042
+    assert captured["poll_endpoint"].endswith("/batch-123")
+
+
+@pytest.mark.asyncio
+async def test_openrouter_batch_terminal_failure_is_per_item(monkeypatch):
+    from promptpressure import batch as batch_module
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"id": "batch-123", "status": "failed", "error": {"message": "bad input"}}
+
+    class Client:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, endpoint, headers, json):
+            return Response()
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(batch_module.httpx, "AsyncClient", Client)
+    result = await batch_module._run_openrouter_batch(
+        [{"id": "t1", "prompt": "hello"}],
+        "google/gemini-3.8-flash",
+        {"batch_route": "google/gemini-3.8-flash:batch", "batch_fallback_realtime": False},
+    )
+
+    assert result["t1"]["error"] == "bad input"
+    assert result["t1"]["batch_id"] == "batch-123"
+
+
+@pytest.mark.asyncio
+async def test_openrouter_batch_timeout_is_per_item(monkeypatch):
+    from promptpressure import batch as batch_module
+
+    class Client:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    monkeypatch.setattr(batch_module.httpx, "AsyncClient", Client)
+    result = await batch_module._poll_openrouter_batch(
+        "https://openrouter.ai/api/beta/batches",
+        {},
+        "batch-123",
+        [{"id": "t1", "prompt": "hello"}],
+        {"batch_timeout": 0},
+        initial={"id": "batch-123", "status": "validating"},
+    )
+
+    assert "timed out" in result["t1"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_openrouter_poll_failure_after_acceptance_does_not_fallback(monkeypatch):
+    from promptpressure import batch as batch_module
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"id": "batch-123", "status": "validating"}
+
+    attempts = {"get": 0}
+
+    class Client:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, endpoint, headers, json):
+            return Response()
+
+        async def get(self, endpoint, headers):
+            attempts["get"] += 1
+            raise OSError("network lost")
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(batch_module.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(batch_module.asyncio, "sleep", no_sleep)
+    with pytest.raises(BatchAcceptedError, match="batch-123"):
+        await batch_module._run_openrouter_batch(
+            [{"id": "t1", "prompt": "hello"}],
+            "google/gemini-3.8-flash",
+            {
+                "batch_route": "google/gemini-3.8-flash:batch",
+                "batch_fallback_realtime": True,
+                "batch_poll_interval": 1,
+                "batch_poll_retries": 2,
+            },
+        )
+    assert attempts["get"] == 3
+
+
+def test_parse_openrouter_null_status_code_defaults_to_success():
+    result = _parse_openrouter_batch_results(
+        [{"id": "t1", "prompt": "hello"}],
+        {
+            "id": "batch-123",
+            "status": "completed",
+            "results": [{
+                "custom_id": "t1",
+                "response": {
+                    "status_code": None,
+                    "body": {"choices": [{"message": {"content": "ok"}}]},
+                },
+            }],
+        },
+    )
+
+    assert result["t1"]["content"] == "ok"
 
 
 # ---------------------------------------------------------------------------

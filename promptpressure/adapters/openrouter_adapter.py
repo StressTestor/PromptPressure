@@ -5,9 +5,28 @@ Handles API calls to OpenRouter for LLM completion.
 """
 
 import os
+from contextvars import ContextVar
+
 import httpx
 import asyncio
 from promptpressure.rate_limit import AsyncRateLimiter
+
+
+_last_reasoning = ContextVar("openrouter_last_reasoning", default="")
+_last_reasoning_details = ContextVar("openrouter_last_reasoning_details", default=None)
+_last_usage = ContextVar("openrouter_last_usage", default=None)
+
+
+def get_last_reasoning():
+    return _last_reasoning.get() or ""
+
+
+def get_last_reasoning_details():
+    return _last_reasoning_details.get() or []
+
+
+def get_last_usage():
+    return _last_usage.get() or {}
 
 
 async def generate_response(prompt, model_name="openai/gpt-oss-20b:free", config=None, messages=None):
@@ -31,12 +50,17 @@ async def generate_response(prompt, model_name="openai/gpt-oss-20b:free", config
         "HTTP-Referer": "https://github.com/joebeach420/PromptPressure",  # Optional, for OpenRouter stats
         "X-Title": "PromptPressure"  # Optional, for OpenRouter stats
     }
+    _last_reasoning.set("")
+    _last_reasoning_details.set(None)
+    _last_usage.set(None)
+
     data = {
         "model": model_name,
         "messages": messages if messages else [{"role": "user", "content": prompt}],
-        "temperature": config.get("temperature", 0.7) if config else 0.7,
         "max_tokens": config.get("max_tokens", 4096) if config else 4096,
     }
+    if not config or not config.get("omit_temperature", False):
+        data["temperature"] = config.get("temperature", 0.7) if config else 0.7
     if config and config.get("seed") is not None:
         data["seed"] = config["seed"]
     endpoint = config.get("openrouter_endpoint", "https://openrouter.ai/api/v1/chat/completions") if config else "https://openrouter.ai/api/v1/chat/completions"
@@ -52,5 +76,11 @@ async def generate_response(prompt, model_name="openai/gpt-oss-20b:free", config
         choices = result.get("choices") or []
         if not choices:
             raise ValueError(f"empty response: no choices returned (model={model_name})")
-        content = choices[0].get("message", {}).get("content")
+        message = choices[0].get("message", {})
+        _last_reasoning.set(
+            message.get("reasoning") or message.get("reasoning_content") or ""
+        )
+        _last_reasoning_details.set(message.get("reasoning_details") or [])
+        _last_usage.set(result.get("usage") or {})
+        content = message.get("content")
         return content if content is not None else ""

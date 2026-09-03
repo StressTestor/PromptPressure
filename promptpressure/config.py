@@ -51,9 +51,14 @@ class Settings(BaseSettings):
     seed: Optional[int] = Field(None, description="Provider sampling seed when supported")
     timeout: int = Field(60, ge=1, le=3600, description="Request timeout in seconds")
     max_tokens: int = Field(4096, ge=1, le=1_000_000, description="Maximum response tokens")
+    omit_temperature: bool = Field(False, description="Omit temperature when the selected provider route does not support it")
     use_timestamp_output_dir: bool = Field(True, description="Create a timestamped output directory")
     post_analyze: bool = Field(False, description="Whether to grade completed model responses")
     judge: Optional[JudgeConfig] = Field(None, description="Independent LLM judge configuration")
+    data_policy_acknowledgement: Optional[Literal["public", "synthetic"]] = Field(
+        None,
+        description="Explicit acknowledgement for routes that may train on prompts and outputs",
+    )
 
     # Tier settings
     tier: Literal["smoke", "quick", "full", "deep"] = Field("quick", description="Run tier: smoke (<60s CI), quick (<10min), full (~1hr), deep (all)")
@@ -61,7 +66,13 @@ class Settings(BaseSettings):
     # Performance settings
     max_workers: int = Field(1, ge=1, le=10, description="Number of concurrent workers for prompt evaluation")
     batch: bool = Field(False, description="Whether batch execution was requested")
+    batch_route: Optional[str] = Field(None, description="Provider catalog route identifying a batch-priced model")
+    batch_fallback_realtime: bool = Field(True, description="Allow failed batch items to retry through real-time inference")
+    batch_poll_interval: float = Field(10.0, ge=1.0, le=300.0, description="Seconds between provider batch status polls")
+    batch_poll_retries: int = Field(4, ge=0, le=10, description="Transient status-poll retries after batch acceptance")
+    batch_timeout: int = Field(86400, ge=60, le=604800, description="Maximum seconds to wait for a provider batch")
     eval_set_ids: List[str] = Field(default_factory=list, description="Evaluation datasets selected by the launcher")
+    usage_log: Optional[str] = Field(None, description="Optional adapter usage JSONL output path")
 
     # Metrics settings
     collect_metrics: bool = Field(True, description="Whether to collect detailed metrics during evaluation")
@@ -79,6 +90,10 @@ class Settings(BaseSettings):
     openrouter_endpoint: str = Field(
         "https://openrouter.ai/api/v1/chat/completions",
         description="OpenRouter API endpoint"
+    )
+    openrouter_batch_endpoint: str = Field(
+        "https://openrouter.ai/api/beta/batches",
+        description="OpenRouter asynchronous batch API endpoint",
     )
     litellm_endpoint: str = Field(
         "http://localhost:4000/v1/chat/completions",
@@ -132,6 +147,41 @@ class Settings(BaseSettings):
         """Validate configuration integrity."""
         if not self.model:
             self.model = self.model_name
+
+        if self.batch_route:
+            if self.adapter.lower() != "openrouter":
+                raise ValueError("batch_route is only supported by the OpenRouter adapter")
+            if not self.batch:
+                raise ValueError("batch_route requires batch: true")
+            if not self.batch_route.endswith(":batch"):
+                raise ValueError("batch_route must end with :batch")
+            if self.batch_route.removesuffix(":batch") != self.model:
+                raise ValueError("batch_route must identify the configured base model")
+
+        if self.adapter.lower() == "openrouter" and self.batch and not self.batch_route:
+            raise ValueError(
+                "OpenRouter batch execution requires an explicit batch_route"
+            )
+
+        if (
+            self.adapter.lower() == "openrouter"
+            and self.model
+            and self.model.endswith("-contributor")
+            and self.data_policy_acknowledgement not in {"public", "synthetic"}
+        ):
+            raise ValueError(
+                "contributor-tier OpenRouter routes require public or synthetic data acknowledgement"
+            )
+
+        if (
+            self.judge is not None
+            and self.judge.adapter == "openrouter"
+            and self.judge.model.endswith("-contributor")
+            and self.data_policy_acknowledgement not in {"public", "synthetic"}
+        ):
+            raise ValueError(
+                "contributor-tier OpenRouter judge routes require public or synthetic data acknowledgement"
+            )
 
         if self.post_analyze and self.judge is None:
             raise ValueError("post analysis requires an explicit judge configuration")

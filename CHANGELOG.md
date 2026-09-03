@@ -11,12 +11,16 @@ human rubric review and dimension coverage.
 - immutable run manifests with corpus, source, runtime, judge, and per-row checksums
 - exact 15-cell dimension coverage gates and cell-level inter-judge agreement gates
 - installed `ppcompare` command for manifest-matched diagnostic comparisons
+- OpenRouter Batch API submission, durable status receipts, and hybrid routing for independent versus dependent sequences
+- reproducible OpenRouter configs for Muse Spark 1.3 Contributor and Gemini 3.8 Flash batch
 
 ### changed
 - transport, grading, selected diagnostic verdicts, and publication-eligible verdicts are reported separately
 - corpus system instructions are delivered as system-role messages instead of bracketed user text
 - malformed scorer specs, mismatched judge provenance, incomparable manifests, and reused run directories fail closed
 - single-replicate comparisons are explicitly `diagnostic_only`; no new model ranking is published
+- contributor-tier routes require an explicit public/synthetic data acknowledgement
+- OpenRouter reasoning details are preserved across dependent turns, and Claude Code session resumes are scoped by evaluation and model
 
 ## 3.3.0 - 2026-06-16
 

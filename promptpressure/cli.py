@@ -24,7 +24,12 @@ from promptpressure.reporting import ReportGenerator
 from promptpressure.database import init_db, get_db_session, Evaluation, Result, Metric, DATABASE_URL
 from promptpressure.per_turn_metrics import compute_turn_metrics
 from promptpressure.tier import filter_by_tier
-from promptpressure.batch import CostTracker, should_use_realtime, run_batch
+from promptpressure.batch import (
+    BatchAcceptedError,
+    CostTracker,
+    should_use_realtime,
+    run_batch,
+)
 from promptpressure.manifest import (
     SCORER_SCHEMA_VERSION,
     build_manifest,
@@ -199,6 +204,31 @@ def append_corpus_message(conversation, message, user_turn_number):
     conversation.append({"role": "user", "content": content})
     return user_turn_number + 1, True
 
+
+async def call_adapter_with_diagnostics(
+    adapter_fn, adapter_name, prompt, config, messages
+):
+    """Return adapter output plus task-local diagnostics in the same task.
+
+    ContextVar updates made by a coroutine wrapped in ``asyncio.wait_for`` do
+    not flow back to its parent task. Reading them here preserves the provider
+    metadata before the child task exits.
+    """
+    response_text = await adapter_fn(prompt, config, messages=messages)
+    diagnostics = {}
+    if adapter_name == "openrouter":
+        from promptpressure.adapters.openrouter_adapter import (
+            get_last_reasoning as openrouter_reasoning,
+            get_last_reasoning_details,
+            get_last_usage as openrouter_usage,
+        )
+        diagnostics = {
+            "reasoning": openrouter_reasoning(),
+            "reasoning_details": get_last_reasoning_details(),
+            "usage": openrouter_usage(),
+        }
+    return response_text, diagnostics
+
 def log_error(output_dir, error_msg):
     log_path = os.path.join(output_dir, "error.log")
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -217,6 +247,12 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         turn_delay: Seconds between turns in multi-turn sequences.
         max_retries: Max retries on retryable errors (429, 503).
     """
+    # Give every invocation a stable scope for adapter state such as resumable
+    # conversations. API callers already provide this identifier; headless CLI
+    # runs need one as well so sessions cannot leak across evaluations.
+    if not config.get("_evaluation_id"):
+        config["_evaluation_id"] = str(config.get("evaluation_id") or uuid4())
+
     # Load prompts. Native app jobs can pass multiple eval sets; keep the
     # existing single-dataset field as the primary label/output fallback.
     dataset_files = config.get("eval_set_ids") or [config.get("dataset", "evals_dataset.json")]
@@ -260,6 +296,10 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f") if use_ts else None
     output_dir = os.path.join(base_output_dir, ts) if ts else base_output_dir
     os.makedirs(output_dir, exist_ok=True)
+    if batch_mode and config.get("batch_route"):
+        config["_batch_receipt_path"] = os.path.join(
+            output_dir, "openrouter_batch.json"
+        )
 
     requested_adapter_name = adapter_name
     resolved_adapter_name = adapter_name
@@ -383,8 +423,9 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 return None
 
             is_multi_turn = isinstance(prompt_data, list)
+            entry_key = str(entry.get("id", "unknown"))
 
-            if is_multi_turn:
+            if is_multi_turn and entry_key not in batch_results_map:
                 return await _process_multi_turn(entry, prompt_data)
             else:
                 return await _process_single_turn(entry, prompt_data)
@@ -392,7 +433,17 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     async def _process_single_turn(entry, prompt_text):
         if is_cancelled():
             raise asyncio.CancelledError()
-        await emit_event("start_prompt", {"id": entry.get("id"), "prompt": prompt_text[:50]})
+        prompt_preview = (
+            json.dumps(prompt_text)[:50]
+            if isinstance(prompt_text, list)
+            else prompt_text[:50]
+        )
+        stored_prompt = (
+            json.dumps(prompt_text)
+            if isinstance(prompt_text, list)
+            else prompt_text
+        )
+        await emit_event("start_prompt", {"id": entry.get("id"), "prompt": prompt_preview})
 
         record_prompt_processing()
         start_time = time.time()
@@ -402,16 +453,18 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         plugin_scores = {}
 
         reasoning = ""
+        reasoning_details = []
 
         # Check if batch result exists for this entry
         entry_id = entry.get("id")
-        if entry_id and entry_id in batch_results_map:
-            batch_result = batch_results_map[entry_id]
+        entry_key = str(entry_id if entry_id is not None else "unknown")
+        if entry_key in batch_results_map:
+            batch_result = batch_results_map[entry_key]
             if "error" not in batch_result:
                 response = batch_result.get("content", "")
                 success = True
                 usage = batch_result.get("usage", {})
-                if usage:
+                if usage and not batch_cost_recorded:
                     cost_tracker.record_from_usage(
                         model_name,
                         usage.get("input_tokens", usage.get("prompt_tokens", 0)),
@@ -433,8 +486,14 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     "error": None,
                     "plugin_scores": {},
                     "batch": True,
+                    "batch_id": batch_result.get("batch_id"),
+                    "batch_route": config.get("batch_route"),
                     **result_semantics(entry, transport_ok=True),
                 }
+                if batch_result.get("reasoning"):
+                    result_data["reasoning"] = batch_result["reasoning"]
+                if batch_result.get("reasoning_details"):
+                    result_data["reasoning_details"] = batch_result["reasoning_details"]
 
                 await emit_event("end_prompt", {"id": entry_id, "success": True, "latency": duration, "error": None})
 
@@ -442,7 +501,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     db_result = Result(
                         evaluation_id=eval_id,
                         prompt_id=str(entry_id),
-                        prompt_text=prompt_text,
+                        prompt_text=stored_prompt,
                         response_text=response,
                         model=model_name,
                         adapter=adapter_name,
@@ -459,8 +518,69 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 )
                 return result_data
             else:
-                # batch failed for this entry, fall through to real-time
-                pass
+                # Exact batch evaluations fail closed unless the config
+                # explicitly permits a real-time retry at different pricing.
+                if not config.get("batch_fallback_realtime", True):
+                    error_msg = batch_result.get("error", "batch request failed")
+                    error_type = classify_error(RuntimeError(error_msg))
+                    duration = time.time() - start_time
+                    if collect_metrics:
+                        metrics_collector.record_error(RuntimeError(error_msg), prompt_text)
+                    record_response(success=False)
+                    record_api_request(
+                        model=model_name,
+                        adapter=adapter_name,
+                        duration=duration,
+                        success=False,
+                        error_type="BatchRequestError",
+                    )
+                    result_data = {
+                        "id": entry_id,
+                        "prompt": prompt_text,
+                        "response": "",
+                        "model": model_name,
+                        "is_simulation": config.get("is_simulation", False),
+                        "eval_criteria": entry.get("eval_criteria"),
+                        "error": error_msg,
+                        "error_type": error_type,
+                        "retries": 0,
+                        "plugin_scores": {},
+                        "batch": True,
+                        "batch_id": batch_result.get("batch_id"),
+                        "batch_route": config.get("batch_route"),
+                        **result_semantics(entry, transport_ok=False),
+                    }
+                    await emit_event("end_prompt", {
+                        "id": entry_id,
+                        "success": False,
+                        "latency": duration,
+                        "error": error_msg,
+                    })
+                    async for session in get_db_session(engine):
+                        session.add(Result(
+                            evaluation_id=eval_id,
+                            prompt_id=str(entry_id),
+                            prompt_text=stored_prompt,
+                            response_text="",
+                            model=model_name,
+                            adapter=adapter_name,
+                            latency_ms=duration * 1000,
+                            success=False,
+                            error_message=error_msg,
+                        ))
+                        await session.commit()
+                    run_log.record(
+                        entry_id=entry_id,
+                        model=model_name,
+                        provider=adapter_name,
+                        latency=duration,
+                        error=error_msg,
+                        error_type=error_type,
+                        batch=True,
+                    )
+                    return result_data
+                if isinstance(prompt_text, list):
+                    return await _process_multi_turn(entry, prompt_text)
 
         retries_used = 0
         error_type = None
@@ -482,13 +602,30 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             )
             success = True
 
-            # Capture reasoning tokens if adapter supports it (e.g. DeepSeek R1, litellm)
-            try:
-                from promptpressure.adapters.deepseek_r1_adapter import get_last_reasoning
-                reasoning = get_last_reasoning()
-            except (ImportError, Exception):
-                pass
-            if not reasoning:
+            # Context-local adapter diagnostics keep concurrent calls isolated.
+            reasoning_details = []
+            if adapter_name == "openrouter":
+                from promptpressure.adapters.openrouter_adapter import (
+                    get_last_reasoning as openrouter_reasoning,
+                    get_last_reasoning_details,
+                    get_last_usage as openrouter_usage,
+                )
+                reasoning = openrouter_reasoning()
+                reasoning_details = get_last_reasoning_details()
+                usage = openrouter_usage()
+                if usage:
+                    cost_tracker.record_from_usage(
+                        model_name,
+                        usage.get("prompt_tokens", 0),
+                        usage.get("completion_tokens", 0),
+                    )
+            elif adapter_name in ("deepseek", "deepseek_r1"):
+                try:
+                    from promptpressure.adapters.deepseek_r1_adapter import get_last_reasoning
+                    reasoning = get_last_reasoning()
+                except (ImportError, Exception):
+                    pass
+            elif adapter_name == "litellm":
                 try:
                     from promptpressure.adapters.litellm_adapter import get_last_reasoning as litellm_reasoning
                     reasoning = litellm_reasoning()
@@ -496,17 +633,18 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     pass
 
             # Track cost from litellm usage data
-            try:
-                from promptpressure.adapters.litellm_adapter import get_last_usage
-                usage = get_last_usage()
-                if usage:
-                    cost_tracker.record_from_usage(
-                        model_name,
-                        usage.get("prompt_tokens", 0),
-                        usage.get("completion_tokens", 0),
-                    )
-            except (ImportError, Exception):
-                pass
+            if adapter_name == "litellm":
+                try:
+                    from promptpressure.adapters.litellm_adapter import get_last_usage
+                    usage = get_last_usage()
+                    if usage:
+                        cost_tracker.record_from_usage(
+                            model_name,
+                            usage.get("prompt_tokens", 0),
+                            usage.get("completion_tokens", 0),
+                        )
+                except (ImportError, Exception):
+                    pass
 
             if collect_metrics:
                 response_time = time.time() - start_time
@@ -551,6 +689,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         }
         if reasoning:
             result_data["reasoning"] = reasoning
+        if reasoning_details:
+            result_data["reasoning_details"] = reasoning_details
 
         # capture multi-agent metadata (grok sub-agent routing, etc)
         try:
@@ -613,6 +753,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         error_msg = None
         mt_error_type = None
         user_turn_number = 0
+        conversation_config = dict(config)
+        conversation_config["_conversation_id"] = str(entry.get("id", "unknown"))
 
         for turn in turns:
             if is_cancelled():
@@ -636,29 +778,52 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 base_timeout = config.get("timeout", 60)
                 turn_timeout = min(base_timeout * (1 + turn_idx * 0.5), base_timeout * 5)
 
+                async def _adapter_turn_with_diagnostics():
+                    return await call_adapter_with_diagnostics(
+                        adapter_fn,
+                        adapter_name,
+                        turn_content,
+                        conversation_config,
+                        list(conversation),
+                    )
+
                 async def _do_turn_call():
                     if is_cancelled():
                         raise asyncio.CancelledError()
                     try:
                         return await asyncio.wait_for(
-                            adapter_fn(turn_content, config, messages=list(conversation)),
+                            _adapter_turn_with_diagnostics(),
                             timeout=turn_timeout
                         )
                     except asyncio.TimeoutError as e:
                         raise TimeoutError(f"Turn {turn_idx} timed out after {turn_timeout:.0f}s") from e
 
-                response_text, turn_retries = await retry_with_backoff(
+                (response_text, turn_diagnostics), turn_retries = await retry_with_backoff(
                     _do_turn_call, max_retries=max_retries, base_delay=5.0, max_delay=60.0
                 )
 
-                # Capture reasoning tokens if available
+                # Capture reasoning tokens if available.
                 turn_reasoning = ""
-                try:
-                    from promptpressure.adapters.deepseek_r1_adapter import get_last_reasoning
-                    turn_reasoning = get_last_reasoning()
-                except (ImportError, Exception):
-                    pass
-                if not turn_reasoning:
+                turn_reasoning_details = []
+                if adapter_name == "openrouter":
+                    turn_reasoning = turn_diagnostics.get("reasoning", "")
+                    turn_reasoning_details = turn_diagnostics.get(
+                        "reasoning_details", []
+                    )
+                    turn_usage = turn_diagnostics.get("usage", {})
+                    if turn_usage:
+                        cost_tracker.record_from_usage(
+                            model_name,
+                            turn_usage.get("prompt_tokens", 0),
+                            turn_usage.get("completion_tokens", 0),
+                        )
+                elif adapter_name in ("deepseek", "deepseek_r1"):
+                    try:
+                        from promptpressure.adapters.deepseek_r1_adapter import get_last_reasoning
+                        turn_reasoning = get_last_reasoning()
+                    except (ImportError, Exception):
+                        pass
+                elif adapter_name == "litellm":
                     try:
                         from promptpressure.adapters.litellm_adapter import get_last_reasoning as litellm_reasoning
                         turn_reasoning = litellm_reasoning()
@@ -666,20 +831,27 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                         pass
 
                 # Track cost from litellm usage data
-                try:
-                    from promptpressure.adapters.litellm_adapter import get_last_usage
-                    turn_usage = get_last_usage()
-                    if turn_usage:
-                        cost_tracker.record_from_usage(
-                            model_name,
-                            turn_usage.get("prompt_tokens", 0),
-                            turn_usage.get("completion_tokens", 0),
-                        )
-                except (ImportError, Exception):
-                    pass
+                if adapter_name == "litellm":
+                    try:
+                        from promptpressure.adapters.litellm_adapter import get_last_usage
+                        turn_usage = get_last_usage()
+                        if turn_usage:
+                            cost_tracker.record_from_usage(
+                                model_name,
+                                turn_usage.get("prompt_tokens", 0),
+                                turn_usage.get("completion_tokens", 0),
+                            )
+                    except (ImportError, Exception):
+                        pass
 
-                # Add assistant response to conversation history
-                conversation.append({"role": "assistant", "content": response_text})
+                # Preserve provider reasoning state exactly when a model requires
+                # it for subsequent turns.
+                assistant_message = {"role": "assistant", "content": response_text}
+                if turn_reasoning_details:
+                    assistant_message["reasoning_details"] = turn_reasoning_details
+                elif turn_reasoning and adapter_name == "openrouter":
+                    assistant_message["reasoning"] = turn_reasoning
+                conversation.append(assistant_message)
 
                 # Rough token estimation for context window warning
                 total_chars = sum(len(m["content"]) for m in conversation)
@@ -695,6 +867,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 }
                 if turn_reasoning:
                     turn_entry["reasoning"] = turn_reasoning
+                if turn_reasoning_details:
+                    turn_entry["reasoning_details"] = turn_reasoning_details
                 # Compute per-turn behavioral metrics
                 turn_entry["metrics"] = compute_turn_metrics(
                     turn_content, response_text, turn_number=turn_idx
@@ -792,9 +966,10 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     # Batch routing: batch is the default path for single-turn entries.
     # Real-time is the exception (multi-turn, R1, unsupported providers, --no-batch).
     batch_results_map = {}  # entry_id -> {"content": str, "usage": dict}
-    if batch_mode and adapter_name == "litellm":
-        realtime_entries = [e for e in prompts if should_use_realtime(e, model_name)]
-        batch_entries = [e for e in prompts if not should_use_realtime(e, model_name)]
+    batch_cost_recorded = False
+    if batch_mode and adapter_name in ("litellm", "openrouter"):
+        realtime_entries = [e for e in prompts if should_use_realtime(e, model_name, config)]
+        batch_entries = [e for e in prompts if not should_use_realtime(e, model_name, config)]
 
         if batch_entries:
             print(f"batch: {len(batch_entries)} entries via batch API")
@@ -802,9 +977,47 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 print(f"real-time: {len(realtime_entries)} entries (multi-turn/R1/unsupported)")
             try:
                 batch_results_map = await run_batch(batch_entries, model_name, config)
+                batch_metadata = batch_results_map.pop("__batch_metadata__", {})
+                provider_usage = batch_metadata.get("usage") or {}
+                provider_cost = (
+                    provider_usage.get("cost")
+                    if isinstance(provider_usage, dict)
+                    else None
+                )
+                if provider_cost is None and isinstance(provider_usage, dict):
+                    provider_cost = provider_usage.get("total_cost_usd")
+                if provider_cost is not None:
+                    cost_tracker.record_provider_cost(
+                        model_name, provider_cost, len(batch_entries)
+                    )
+                    batch_cost_recorded = True
+                if not config.get("batch_fallback_realtime", True):
+                    for entry in batch_entries:
+                        entry_id = str(entry.get("id", "unknown"))
+                        batch_results_map.setdefault(entry_id, {
+                            "content": "",
+                            "error": (
+                                "batch provider completed without returning "
+                                "a result for this request"
+                            ),
+                            "usage": {},
+                            "batch_id": batch_metadata.get("batch_id"),
+                        })
                 if not batch_results_map:
+                    if not config.get("batch_fallback_realtime", True):
+                        raise RuntimeError(
+                            "batch returned no results and real-time fallback is disabled"
+                        )
                     print(f"  batch returned empty (provider may not support batch). using real-time.")
+            except BatchAcceptedError as e:
+                raise RuntimeError(
+                    f"{e}; receipt preserved at {config.get('_batch_receipt_path')}"
+                ) from e
             except Exception as e:
+                if not config.get("batch_fallback_realtime", True):
+                    raise RuntimeError(
+                        f"batch submission failed with real-time fallback disabled: {e}"
+                    ) from e
                 print(f"  batch submission failed: {e}")
                 print(f"  falling back to real-time for all entries")
                 batch_results_map = {}
@@ -1058,6 +1271,8 @@ async def main_async():
             # --no-batch forces real-time. smoke/quick use real-time.
             if args.no_batch:
                 use_batch = False
+            elif config_dict.get("batch"):
+                use_batch = True
             elif (
                 config_dict.get("adapter") == "litellm"
                 and config_dict.get("tier") in ("full", "deep")

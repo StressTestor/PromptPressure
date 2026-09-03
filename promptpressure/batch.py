@@ -14,8 +14,8 @@ is the exception, reserved for:
 Provider batch support (direct API, no proxy):
 - anthropic: api.anthropic.com/v1/messages/batches, 50% off tokens
 - xai/grok: api.x.ai/v1/batches (OpenAI-compatible), 50% off tokens
-- google/gemini: batchGenerateContent exists but request format undocumented. real-time only.
-- openrouter: no batch API, real-time only
+- google/gemini: direct provider batch remains disabled; OpenRouter batch is supported separately.
+- openrouter: api/beta/batches with inlined results, 30-day retention
 - deepseek: no batch API, real-time only
 - groq/ollama/lmstudio: no batch API, real-time only
 """
@@ -24,6 +24,8 @@ import os
 import json
 import io
 import asyncio
+from pathlib import Path
+
 import httpx
 
 
@@ -56,10 +58,10 @@ BATCH_PROVIDERS = {
         "note": "50% off via api.x.ai/v1/batches (direct)",
     },
     "openrouter": {
-        "status": "none",
-        "discount": 1.0,
-        "method": None,
-        "note": "no native batch API. real-time only.",
+        "status": "active",
+        "discount": 0.5,
+        "method": "openrouter_batch_api",
+        "note": "50% off via openrouter.ai/api/beta/batches; inputs and results retained 30 days.",
     },
     "deepseek": {
         "status": "none",
@@ -68,6 +70,14 @@ BATCH_PROVIDERS = {
         "note": "no native batch API. real-time only.",
     },
 }
+
+
+class BatchAcceptedError(RuntimeError):
+    """Polling failed after a provider accepted a billable batch."""
+
+    def __init__(self, batch_id, message):
+        self.batch_id = batch_id
+        super().__init__(f"OpenRouter batch {batch_id} was accepted but could not be polled: {message}")
 
 # model name -> provider mapping for batch routing
 _MODEL_PROVIDER_MAP = {
@@ -145,6 +155,13 @@ class CostTracker:
         except Exception:
             pass
 
+    def record_provider_cost(self, model, total_cost, requests):
+        """Record an authoritative provider-reported aggregate batch cost."""
+        if model not in self.costs:
+            self.costs[model] = {"input_cost": 0.0, "output_cost": 0.0, "total": 0.0, "requests": 0}
+        self.costs[model]["requests"] += int(requests)
+        self.costs[model]["total"] += float(total_cost)
+
     def summary(self):
         """Return cost summary dict."""
         total = sum(v["total"] for v in self.costs.values())
@@ -164,19 +181,38 @@ def get_provider_for_model(model_name):
     return None
 
 
-def get_batch_support(model_name):
+def get_batch_support(model_name, provider_override=None):
     """Get batch support info for a model.
 
     Returns (status, provider_info) tuple.
     """
-    provider = get_provider_for_model(model_name)
+    provider = provider_override or get_provider_for_model(model_name)
     if provider and provider in BATCH_PROVIDERS:
         info = BATCH_PROVIDERS[provider]
         return info["status"], info
     return "unknown", {"status": "unknown", "discount": 1.0, "method": None, "note": "provider not in registry"}
 
 
-def should_use_realtime(entry, model_name):
+def entry_messages(entry):
+    """Return the provider messages for an independent batch request."""
+    prompt = entry.get("prompt") or entry.get("input")
+    if isinstance(prompt, list):
+        return [dict(message) for message in prompt if isinstance(message, dict)]
+    return [{"role": "user", "content": prompt or ""}]
+
+
+def is_dependent_sequence(entry):
+    """True when later user turns depend on model output from earlier turns."""
+    prompt = entry.get("prompt") or entry.get("input")
+    if not isinstance(prompt, list):
+        return False
+    return sum(
+        1 for message in prompt
+        if isinstance(message, dict) and message.get("role", "user") == "user"
+    ) > 1
+
+
+def should_use_realtime(entry, model_name, config=None):
     """Determine if an entry must use real-time instead of batch.
 
     Returns True (force real-time) for:
@@ -187,14 +223,30 @@ def should_use_realtime(entry, model_name):
     prompt = entry.get("prompt") or entry.get("input")
     if not prompt:
         return True
+
+    openrouter_batch = bool(
+        config
+        and config.get("adapter") == "openrouter"
+        and config.get("batch_route")
+    )
     if isinstance(prompt, list):
-        return True
+        # Only OpenRouter's chat-completions batch request accepts a complete
+        # message array. The direct Anthropic/xAI builders below accept plain
+        # prompts, so preserve their established real-time handling.
+        if not openrouter_batch or is_dependent_sequence(entry):
+            return True
 
     model_lower = (model_name or "").lower()
     if "deepseek" in model_lower and ("r1" in model_lower or "reasoner" in model_lower):
         return True
 
-    status, _ = get_batch_support(model_name)
+    # OpenRouter batch is opt-in because its catalog route and retention policy
+    # must be explicit in the run configuration.
+    if get_provider_for_model(model_name) == "openrouter" and not openrouter_batch:
+        return True
+
+    provider = "openrouter" if openrouter_batch else None
+    status, _ = get_batch_support(model_name, provider_override=provider)
     if status != "active":
         return True
 
@@ -208,8 +260,16 @@ async def run_batch(entries, model_name, config, litellm_endpoint=None):
     Falls back to real-time (returns empty dict) if batch isn't supported
     or the submission fails.
     """
-    provider = get_provider_for_model(model_name)
-    status, info = get_batch_support(model_name)
+    provider = (
+        "openrouter"
+        if config.get("adapter") == "openrouter" and config.get("batch_route")
+        else get_provider_for_model(model_name)
+    )
+    if provider == "openrouter" and not (
+        config.get("adapter") == "openrouter" and config.get("batch_route")
+    ):
+        return {}
+    status, info = get_batch_support(model_name, provider_override=provider)
 
     if status != "active":
         if status == "pending":
@@ -222,9 +282,211 @@ async def run_batch(entries, model_name, config, litellm_endpoint=None):
         return await _run_anthropic_batch(entries, model_name, config)
     elif method == "xai_batch_api":
         return await _run_xai_batch(entries, model_name, config)
+    elif method == "openrouter_batch_api":
+        return await _run_openrouter_batch(entries, model_name, config)
     else:
         print(f"  batch: method '{method}' not implemented for {provider}. falling back to real-time.")
         return {}
+
+
+# ---------------------------------------------------------------------------
+# OpenRouter — openrouter.ai/api/beta/batches (inlined results)
+# ---------------------------------------------------------------------------
+
+def _write_openrouter_batch_receipt(config, batch):
+    receipt_path = config.get("_batch_receipt_path")
+    if not receipt_path:
+        return
+    path = Path(receipt_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(batch, indent=2), encoding="utf-8")
+
+
+def _openrouter_terminal_errors(entries, batch_id, status, detail=None):
+    message = detail or f"OpenRouter batch {batch_id} {status}"
+    return {
+        str(entry.get("id", "unknown")): {
+            "content": "",
+            "error": message,
+            "usage": {},
+            "batch_id": batch_id,
+        }
+        for entry in entries
+    }
+
+
+def _parse_openrouter_batch_results(entries, batch):
+    batch_id = batch.get("id", "unknown")
+    provider_usage = batch.get("usage") or {}
+    parsed = {
+        "__batch_metadata__": {
+            "batch_id": batch_id,
+            "usage": provider_usage,
+        }
+    }
+    items = batch.get("results") or []
+    if isinstance(items, dict):
+        items = list(items.values())
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        custom_id = str(item.get("custom_id", ""))
+        if not custom_id:
+            continue
+        response = item.get("response") or {}
+        body = response.get("body") or item.get("body") or {}
+        error = item.get("error") or response.get("error") or body.get("error")
+        status_code = response.get("status_code") or 200
+        if error or status_code >= 400:
+            if isinstance(error, dict):
+                error = error.get("message") or json.dumps(error, sort_keys=True)
+            parsed[custom_id] = {
+                "content": "",
+                "error": str(error or f"batch request returned HTTP {status_code}"),
+                "usage": {},
+                "batch_id": batch_id,
+            }
+            continue
+
+        choices = body.get("choices") or []
+        if not choices:
+            parsed[custom_id] = {
+                "content": "",
+                "error": "batch request returned no choices",
+                "usage": body.get("usage") or {},
+                "batch_id": batch_id,
+            }
+            continue
+        message = choices[0].get("message") or {}
+        parsed[custom_id] = {
+            "content": message.get("content") or "",
+            "reasoning": message.get("reasoning") or message.get("reasoning_content") or "",
+            "reasoning_details": message.get("reasoning_details") or [],
+            "usage": body.get("usage") or {},
+            "batch_id": batch_id,
+        }
+
+    for entry in entries:
+        custom_id = str(entry.get("id", "unknown"))
+        parsed.setdefault(custom_id, {
+            "content": "",
+            "error": "OpenRouter batch completed without a result for this request",
+            "usage": {},
+            "batch_id": batch_id,
+        })
+    return parsed
+
+
+async def _run_openrouter_batch(entries, model_name, config):
+    """Submit independent requests to OpenRouter's asynchronous Batch API."""
+    api_key = os.getenv("OPENROUTER_API_KEY") or config.get("openrouter_api_key", "")
+    if not api_key:
+        raise ValueError("Missing OPENROUTER_API_KEY for OpenRouter batch submission")
+
+    batch_endpoint = config.get(
+        "openrouter_batch_endpoint", "https://openrouter.ai/api/beta/batches"
+    ).rstrip("/")
+    route = config.get("batch_route") or f"{model_name}:batch"
+    base_model = route.removesuffix(":batch")
+    if base_model != model_name.removesuffix(":batch"):
+        raise ValueError("OpenRouter batch route does not match the configured model")
+
+    requests = []
+    for entry in entries:
+        body = {
+            "model": base_model,
+            "messages": entry_messages(entry),
+            "max_tokens": config.get("max_tokens", 4096),
+        }
+        if not config.get("omit_temperature", False):
+            body["temperature"] = config.get("temperature", 0.7)
+        if config.get("seed") is not None:
+            body["seed"] = config["seed"]
+        requests.append({
+            "custom_id": str(entry.get("id", "unknown")),
+            "body": body,
+        })
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://github.com/joebeach420/PromptPressure",
+        "X-Title": "PromptPressure",
+    }
+    payload = {
+        "endpoint": "/v1/chat/completions",
+        "model": base_model,
+        "requests": requests,
+    }
+
+    timeout = config.get("timeout", 60)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(batch_endpoint, headers=headers, json=payload)
+            response.raise_for_status()
+            created = response.json()
+        batch_id = created.get("id")
+        if not batch_id:
+            raise ValueError("OpenRouter batch submission returned no id")
+        _write_openrouter_batch_receipt(config, created)
+        print(f"  openrouter batch submitted: {batch_id} ({len(requests)} requests, 50% off)")
+    except Exception as error:
+        if config.get("batch_fallback_realtime", True):
+            print(f"  openrouter batch submission failed: {error}. falling back to real-time.")
+            return {}
+        raise
+
+    try:
+        return await _poll_openrouter_batch(
+            batch_endpoint, headers, batch_id, entries, config, initial=created
+        )
+    except Exception as error:
+        raise BatchAcceptedError(batch_id, str(error)) from error
+
+
+async def _poll_openrouter_batch(batch_endpoint, headers, batch_id, entries, config, initial=None):
+    poll_interval = config.get("batch_poll_interval", 10)
+    max_wait = config.get("batch_timeout", 86400)
+    elapsed = 0.0
+    batch = initial or {}
+
+    async with httpx.AsyncClient(timeout=config.get("timeout", 60)) as client:
+        while True:
+            status = batch.get("status", "")
+            _write_openrouter_batch_receipt(config, batch)
+            if status == "completed":
+                print(f"  batch {batch_id} completed ({elapsed:.0f}s)")
+                return _parse_openrouter_batch_results(entries, batch)
+            if status in ("failed", "cancelled", "expired"):
+                detail = batch.get("error")
+                if isinstance(detail, dict):
+                    detail = detail.get("message") or json.dumps(detail, sort_keys=True)
+                return _openrouter_terminal_errors(entries, batch_id, status, detail)
+            if elapsed >= max_wait:
+                return _openrouter_terminal_errors(
+                    entries, batch_id, "timed out", f"OpenRouter batch {batch_id} timed out after {max_wait}s"
+                )
+
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+            poll_retries = int(config.get("batch_poll_retries", 4))
+            for attempt in range(poll_retries + 1):
+                try:
+                    response = await client.get(
+                        f"{batch_endpoint}/{batch_id}", headers=headers
+                    )
+                    response.raise_for_status()
+                    batch = response.json()
+                    break
+                except (httpx.HTTPError, OSError):
+                    if attempt >= poll_retries:
+                        raise
+                    retry_delay = min(2 ** attempt, 30)
+                    await asyncio.sleep(retry_delay)
+                    elapsed += retry_delay
+            completed = (batch.get("request_counts") or {}).get("completed", 0)
+            print(f"  batch {batch_id}: {completed}/{len(entries)} done ({elapsed:.0f}s)")
 
 
 # ---------------------------------------------------------------------------

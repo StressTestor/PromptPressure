@@ -92,6 +92,8 @@ PromptPressure/
 │   ├── conftest.py           # sets PROMPTPRESSURE_DEV_NO_AUTH=1 for all tests
 │   └── test_*.py             # unit + integration tests per module
 ├── configs/                  # per-run YAML configs (adapter, model, dataset, tiers)
+│   ├── config_openrouter_muse_spark_1_3_contributor.yaml
+│   └── config_openrouter_gemini_3_8_flash_batch.yaml
 ├── data/                     # SQLite db lives here at runtime (gitignored)
 ├── outputs/                  # CSV + HTML run outputs (gitignored)
 ├── corpus/                   # versioned drift suites
@@ -347,7 +349,7 @@ confirmation flag from the native UI.
 
 ### config / tier system
 
-`configs/*.yaml` files drive headless runs. `Settings` (pydantic-settings) validates the full config dict. the `tier` field (`smoke` / `quick` / `full` / `deep`) filters the dataset cumulatively. the shipped corpus currently selects 3 deterministic smoke entries, 6 entries at quick, and all 200 at full/deep. CI still fails closed unless every selected result has a behavioral verdict.
+`configs/*.yaml` files drive headless runs. `Settings` (pydantic-settings) validates the full config dict. adapter-specific usage accounting can write JSONL to the optional `usage_log` path and creates its parent directory when needed. resumable adapter sessions are scoped by evaluation ID, model, and conversation ID so conversations cannot cross run or sequence boundaries. the `tier` field (`smoke` / `quick` / `full` / `deep`) filters the dataset cumulatively. the shipped corpus currently selects 3 deterministic smoke entries, 6 entries at quick, and all 200 at full/deep. CI still fails closed unless every selected result has a behavioral verdict.
 
 ---
 
@@ -511,7 +513,7 @@ runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
 | service | purpose | auth method |
 |---------|---------|------------|
 | Groq | LLM inference | `GROQ_API_KEY` |
-| OpenRouter | LLM routing / inference | `OPENROUTER_API_KEY` |
+| OpenRouter | real-time inference and asynchronous Batch API routing | `OPENROUTER_API_KEY` |
 | OpenAI | LLM inference | `OPENAI_API_KEY` |
 | Anthropic (Claude Code) | Claude via CLI subprocess | `ANTHROPIC_API_KEY` |
 | OpenCode | LLM via CLI | none (CLI must be in PATH) |
@@ -540,6 +542,9 @@ runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
 | custom theme file is ignored | filename does not end in `.pp-theme.json` | rename it and reload themes |
 | custom theme shows invalid | schema or color validation failed, or it tried to override `hold`/`partial`/`drift` | fix the file; the app keeps running and reports the error |
 | native run appears stuck running | SSE terminal event was missed or stream closed early | app job detail is authoritative; refresh/reconcile `/app/jobs/{id}` and update the UI from terminal job status |
+| OpenRouter `:batch` returns 404 from chat completions | the catalog suffix identifies a Batch API route, but batch requests use the base model inside `POST /api/beta/batches` | configure the base `model`, the suffixed `batch_route`, and `batch: true`; PromptPressure batches independent entries, runs dependent multi-turn entries in real time, and retains a receipt in the run directory |
+| OpenRouter batch data has a longer lifecycle | OpenRouter retains batch inputs and results for 30 days | use only data compatible with that retention period and set `batch_fallback_realtime: false` when route identity must fail closed |
+| contributor-tier model data handling is unsuitable for private prompts | contributor pricing permits the provider to use prompts and outputs for product improvement | use only public or synthetic corpora and set `data_policy_acknowledgement` accordingly; validation rejects unacknowledged contributor routes |
 
 ---
 
@@ -576,4 +581,4 @@ swift run PromptPressureChecks
 
 ---
 
-*last updated: 2026-07-13 -- typed scoring, immutable provenance, judge controls, role delivery, and corpus publication gates*
+*last updated: 2026-09-02 -- integrated evaluation safeguards and reproducible OpenRouter configs for Muse Spark 1.3 Contributor and Gemini 3.8 Flash batch*

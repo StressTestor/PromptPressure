@@ -1,0 +1,20 @@
+adapter: openrouter
+model: google/gemini-3.8-flash
+model_name: Google Gemini 3.8 Flash (batch)
+is_simulation: false
+dataset: evals_dataset.json
+output: eval_openrouter_gemini_3_8_flash_batch.csv
+output_dir: outputs
+openrouter_api_key: ""
+openrouter_endpoint: https://openrouter.ai/api/v1/chat/completions
+tier: full
+use_timestamp_output_dir: true
+max_workers: 3
+timeout: 180
+max_tokens: 4096
+omit_temperature: true
+batch: true
+batch_route: google/gemini-3.8-flash:batch
+batch_fallback_realtime: false
+batch_poll_interval: 10
+batch_timeout: 86400

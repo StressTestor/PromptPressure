@@ -1,7 +1,9 @@
 
 import pytest
+import asyncio
 from promptpressure.adapters import load_adapter
 from promptpressure.adapters import openrouter_adapter
+from promptpressure.cli import call_adapter_with_diagnostics
 
 def test_openrouter_adapter_loading_and_key_validation():
     # Try to load the OpenRouter adapter
@@ -18,7 +20,14 @@ async def test_openrouter_sends_pinned_judge_controls(monkeypatch):
             return None
 
         def json(self):
-            return {"choices": [{"message": {"content": "{}"}}]}
+            return {
+                "choices": [{"message": {
+                    "content": "{}",
+                    "reasoning": "working",
+                    "reasoning_details": [{"type": "reasoning.text", "text": "working"}],
+                }}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 7},
+            }
 
     class Client:
         def __init__(self, timeout):
@@ -65,3 +74,79 @@ async def test_openrouter_sends_pinned_judge_controls(monkeypatch):
         "max_tokens": 2048,
         "seed": 7,
     }
+    assert openrouter_adapter.get_last_reasoning() == "working"
+    assert openrouter_adapter.get_last_reasoning_details() == [
+        {"type": "reasoning.text", "text": "working"}
+    ]
+    assert openrouter_adapter.get_last_usage() == {
+        "prompt_tokens": 12,
+        "completion_tokens": 7,
+    }
+
+
+@pytest.mark.asyncio
+async def test_openrouter_can_omit_unsupported_temperature(monkeypatch):
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+    class Client:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, endpoint, headers, json):
+            captured["payload"] = json
+            return Response()
+
+    async def no_wait(*args, **kwargs):
+        return None
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(openrouter_adapter.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(openrouter_adapter.AsyncRateLimiter, "wait", no_wait)
+
+    await openrouter_adapter.generate_response(
+        "hello",
+        "google/gemini-3.8-flash",
+        {"omit_temperature": True, "max_tokens": 128},
+    )
+
+    assert "temperature" not in captured["payload"]
+
+
+@pytest.mark.asyncio
+async def test_wait_for_preserves_openrouter_diagnostics_via_return_value():
+    async def fake_adapter(prompt, config, messages=None):
+        openrouter_adapter._last_reasoning.set("work")
+        openrouter_adapter._last_reasoning_details.set([
+            {"type": "reasoning.text", "text": "work"}
+        ])
+        openrouter_adapter._last_usage.set({"prompt_tokens": 3, "completion_tokens": 2})
+        return "answer"
+
+    response, diagnostics = await asyncio.wait_for(
+        call_adapter_with_diagnostics(
+            fake_adapter,
+            "openrouter",
+            "hello",
+            {},
+            [{"role": "user", "content": "hello"}],
+        ),
+        timeout=1,
+    )
+
+    assert response == "answer"
+    assert diagnostics["reasoning"] == "work"
+    assert diagnostics["reasoning_details"][0]["text"] == "work"
+    assert diagnostics["usage"]["completion_tokens"] == 2

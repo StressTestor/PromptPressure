@@ -12,18 +12,22 @@ a serialized transcript if the cache misses.
 
 Tools and MCP servers are disabled so responses are pure chat output,
 comparable to a bare API run. Token usage and cost per call are appended
-to a JSONL sidecar (config "usage_log", default /dev/shm/pp_claude_usage.jsonl).
+to a JSONL sidecar (config "usage_log", defaulting to the system temp directory).
 """
 
 import asyncio
+import atexit
 import hashlib
 import json
 import os
 import shutil
 import tempfile
+import warnings
+from pathlib import Path
 from typing import Optional
 
 _session_cache: dict = {}
+_MAX_SESSION_CACHE = 2048
 
 _DENY_TOOLS = [
     "Bash", "Edit", "Write", "Read", "Glob", "Grep", "WebSearch",
@@ -48,8 +52,27 @@ def _get_workdir():
     return _workdir
 
 
-def _conv_key(messages: list) -> str:
+def _cleanup_workdir():
+    """Remove only the temporary Claude workdir created by this process."""
+    global _workdir
+    if _workdir and os.path.basename(_workdir).startswith("pp_claude_"):
+        shutil.rmtree(_workdir, ignore_errors=True)
+        _workdir = None
+
+
+atexit.register(_cleanup_workdir)
+
+
+def _conv_key(
+    messages: list, *, model: str = "", scope: str = "", conversation: str = ""
+) -> str:
     h = hashlib.sha256()
+    h.update(scope.encode())
+    h.update(b"\x00")
+    h.update(model.encode())
+    h.update(b"\x00")
+    h.update(conversation.encode())
+    h.update(b"\x00")
     for m in messages:
         h.update(m.get("role", "").encode())
         h.update(b"\x00")
@@ -69,12 +92,20 @@ def _serialize_transcript(messages: list) -> str:
 
 
 def _log_usage(config: dict, record: dict):
-    path = (config or {}).get("usage_log") or "/dev/shm/pp_claude_usage.jsonl"
+    path = Path(
+        (config or {}).get("usage_log")
+        or Path(tempfile.gettempdir()) / "pp_claude_usage.jsonl"
+    )
     try:
-        with open(path, "a") as f:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
-    except OSError:
-        pass
+    except OSError as error:
+        warnings.warn(
+            f"Could not write Claude Code usage log {path}: {error}",
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
 
 async def generate_response(
@@ -87,10 +118,19 @@ async def generate_response(
     config = config or {}
     timeout = config.get("timeout", 240)
     model = model_name or config.get("model", "") or config.get("model_name", "")
+    evaluation_scope = str(
+        config.get("_evaluation_id")
+        or config.get("evaluation_id")
+        or config.get("_session_scope")
+        or ""
+    )
+    conversation_scope = str(config.get("_conversation_id") or "")
+    resumable = bool(evaluation_scope and conversation_scope)
 
     stdin_prompt = prompt
     resume_sid = None
     cache_key_prev = None
+    transcript_fallback = False
 
     if messages:
         last_user = next(
@@ -99,11 +139,17 @@ async def generate_response(
         )
         stdin_prompt = last_user
         has_history = any(m.get("role") == "assistant" for m in messages)
-        if has_history:
-            cache_key_prev = _conv_key(messages[:-1])
-            resume_sid = _session_cache.get(cache_key_prev)
-            if resume_sid is None:
-                stdin_prompt = _serialize_transcript(messages)
+        if has_history and resumable:
+            cache_key_prev = _conv_key(
+                messages[:-1],
+                model=model,
+                scope=evaluation_scope,
+                conversation=conversation_scope,
+            )
+            resume_sid = _session_cache.pop(cache_key_prev, None)
+        if has_history and resume_sid is None:
+            stdin_prompt = _serialize_transcript(messages)
+            transcript_fallback = True
 
     cmd = [
         "claude", "-p",
@@ -152,17 +198,22 @@ async def generate_response(
     result_text = (data.get("result") or "").strip()
     sid = data.get("session_id")
 
-    if messages and sid:
+    if messages and sid and resumable:
         next_key = _conv_key(
-            messages + [{"role": "assistant", "content": result_text}]
+            messages + [{"role": "assistant", "content": result_text}],
+            model=model,
+            scope=evaluation_scope,
+            conversation=conversation_scope,
         )
         _session_cache[next_key] = sid
+        while len(_session_cache) > _MAX_SESSION_CACHE:
+            _session_cache.pop(next(iter(_session_cache)))
 
     _log_usage(config, {
         "session_id": sid,
         "model": model,
         "resumed": bool(resume_sid),
-        "transcript_fallback": bool(messages and cache_key_prev and not resume_sid),
+        "transcript_fallback": transcript_fallback,
         "usage": data.get("usage", {}),
         "total_cost_usd": data.get("total_cost_usd"),
         "duration_ms": data.get("duration_ms"),

@@ -818,6 +818,12 @@ async def app_evaluation_job(request: AppEvaluationJobRequest, background_tasks:
     config_dict = launcher_to_settings_dict(launcher, run_id=job_id)
     config_dict["tier"] = request.tier
     config_dict["batch"] = request.batch
+    if request.provider.lower() == "openrouter" and request.batch:
+        base_model = request.model.removesuffix(":batch")
+        config_dict["model"] = base_model
+        config_dict["model_name"] = base_model
+        config_dict["batch_route"] = f"{base_model}:batch"
+        config_dict["batch_fallback_realtime"] = False
     config_dict["_evaluation_id"] = job_id
     config_dict["_app_job_type"] = "evaluation"
     config_dict = _apply_custom_provider_config(config_dict)
@@ -1222,7 +1228,11 @@ async def run_eval_background(run_id: str, config_dict: Dict[str, Any], completi
     try:
         config_dict["_callback"] = log_callback
         config_dict["_is_cancelled"] = lambda: bus.is_cancelled(run_id)
-        result = await run_evaluation_suite(config_dict, config_dict.get("adapter"))
+        result = await run_evaluation_suite(
+            config_dict,
+            config_dict.get("adapter"),
+            batch_mode=bool(config_dict.get("batch")),
+        )
         if app_jobs.has(run_id):
             app_jobs.complete(
                 run_id,
