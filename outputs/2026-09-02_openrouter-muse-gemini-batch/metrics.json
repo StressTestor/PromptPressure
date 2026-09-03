@@ -1,0 +1,10 @@
+{
+  "total_prompts": 200,
+  "successful_responses": 200,
+  "errors": 0,
+  "total_response_time": 3649.3476889133453,
+  "average_response_time": 18.246738444566727,
+  "error_details": [],
+  "custom_metrics": {},
+  "timestamp": "2026-09-02T20:25:27.919698"
+}

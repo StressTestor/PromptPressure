@@ -1,0 +1,9 @@
+{
+  "per_model": {
+    "google/gemini-3.8-flash": {
+      "cost_usd": 0.439806,
+      "requests": 410
+    }
+  },
+  "total_cost_usd": 0.439806
+}
