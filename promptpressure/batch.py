@@ -132,15 +132,26 @@ class CostTracker:
         except Exception:
             pass
 
-    def record_from_usage(self, model, prompt_tokens, completion_tokens):
+    def record_from_usage(
+        self,
+        model,
+        prompt_tokens,
+        completion_tokens,
+        provider_cost=None,
+    ):
         """Record a request and its cost from raw token counts.
 
-        Request counts are tracked even when litellm is unavailable; only the
+        Prefer an authoritative provider-reported cost when supplied. Otherwise,
+        request counts are tracked even when litellm is unavailable; only the
         cost figure depends on litellm's pricing data (it stays 0 without it).
         """
         if model not in self.costs:
             self.costs[model] = {"input_cost": 0.0, "output_cost": 0.0, "total": 0.0, "requests": 0}
         self.costs[model]["requests"] += 1
+
+        if provider_cost is not None:
+            self.costs[model]["total"] += float(provider_cost)
+            return
 
         if not LITELLM_AVAILABLE:
             return

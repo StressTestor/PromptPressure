@@ -184,6 +184,19 @@ class TestCostTracker:
         s = ct.summary()
         assert s["per_model"]["test-model"]["requests"] == 1
 
+    def test_record_from_usage_prefers_provider_cost(self):
+        ct = CostTracker()
+        ct.record_from_usage(
+            "new-provider-model",
+            100,
+            50,
+            provider_cost=0.0042,
+        )
+        assert ct.summary()["per_model"]["new-provider-model"] == {
+            "cost_usd": 0.0042,
+            "requests": 1,
+        }
+
     def test_multiple_records_accumulate(self):
         ct = CostTracker()
         ct.record_from_usage("model-a", 100, 50)

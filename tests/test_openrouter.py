@@ -153,6 +153,35 @@ async def test_wait_for_preserves_openrouter_diagnostics_via_return_value():
 
 
 @pytest.mark.asyncio
+async def test_openrouter_error_preserves_billable_diagnostics():
+    async def fake_adapter(prompt, config, messages=None):
+        openrouter_adapter._last_usage.set({
+            "prompt_tokens": 3,
+            "completion_tokens": 16,
+            "cost": 0.0042,
+        })
+        raise ValueError("empty response")
+
+    with pytest.raises(ValueError, match="empty response") as exc_info:
+        await asyncio.wait_for(
+            call_adapter_with_diagnostics(
+                fake_adapter,
+                "openrouter",
+                "hello",
+                {},
+                [{"role": "user", "content": "hello"}],
+            ),
+            timeout=1,
+        )
+
+    assert exc_info.value.promptpressure_diagnostics["usage"] == {
+        "prompt_tokens": 3,
+        "completion_tokens": 16,
+        "cost": 0.0042,
+    }
+
+
+@pytest.mark.asyncio
 async def test_openrouter_rejects_reasoning_only_response(monkeypatch):
     class Response:
         def raise_for_status(self):

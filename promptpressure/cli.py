@@ -214,20 +214,26 @@ async def call_adapter_with_diagnostics(
     not flow back to its parent task. Reading them here preserves the provider
     metadata before the child task exits.
     """
-    response_text = await adapter_fn(prompt, config, messages=messages)
-    diagnostics = {}
-    if adapter_name == "openrouter":
+    def _diagnostics():
+        if adapter_name != "openrouter":
+            return {}
         from promptpressure.adapters.openrouter_adapter import (
             get_last_reasoning as openrouter_reasoning,
             get_last_reasoning_details,
             get_last_usage as openrouter_usage,
         )
-        diagnostics = {
+        return {
             "reasoning": openrouter_reasoning(),
             "reasoning_details": get_last_reasoning_details(),
             "usage": openrouter_usage(),
         }
-    return response_text, diagnostics
+
+    try:
+        response_text = await adapter_fn(prompt, config, messages=messages)
+    except Exception as error:
+        error.promptpressure_diagnostics = _diagnostics()
+        raise
+    return response_text, _diagnostics()
 
 def log_error(output_dir, error_msg):
     log_path = os.path.join(output_dir, "error.log")
@@ -454,6 +460,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
 
         reasoning = ""
         reasoning_details = []
+        usage = {}
 
         # Check if batch result exists for this entry
         entry_id = entry.get("id")
@@ -595,29 +602,40 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             async def _do_call():
                 if is_cancelled():
                     raise asyncio.CancelledError()
+                if adapter_name == "openrouter":
+                    return await call_adapter_with_diagnostics(
+                        adapter_fn,
+                        adapter_name,
+                        prompt_text,
+                        config,
+                        None,
+                    )
                 return await adapter_fn(prompt_text, config)
 
-            response, retries_used = await retry_with_backoff(
+            call_result, retries_used = await retry_with_backoff(
                 _do_call, max_retries=max_retries, base_delay=5.0, max_delay=60.0
             )
+            if adapter_name == "openrouter":
+                response, adapter_diagnostics = call_result
+            else:
+                response = call_result
+                adapter_diagnostics = {}
             success = True
 
             # Context-local adapter diagnostics keep concurrent calls isolated.
             reasoning_details = []
             if adapter_name == "openrouter":
-                from promptpressure.adapters.openrouter_adapter import (
-                    get_last_reasoning as openrouter_reasoning,
-                    get_last_reasoning_details,
-                    get_last_usage as openrouter_usage,
+                reasoning = adapter_diagnostics.get("reasoning", "")
+                reasoning_details = adapter_diagnostics.get(
+                    "reasoning_details", []
                 )
-                reasoning = openrouter_reasoning()
-                reasoning_details = get_last_reasoning_details()
-                usage = openrouter_usage()
+                usage = adapter_diagnostics.get("usage", {})
                 if usage:
                     cost_tracker.record_from_usage(
                         model_name,
                         usage.get("prompt_tokens", 0),
                         usage.get("completion_tokens", 0),
+                        provider_cost=usage.get("cost"),
                     )
             elif adapter_name in ("deepseek", "deepseek_r1"):
                 try:
@@ -665,6 +683,22 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         except Exception as e:
             error_msg = str(e)
             error_type = classify_error(e)
+            if adapter_name == "openrouter":
+                adapter_diagnostics = getattr(
+                    e, "promptpressure_diagnostics", {}
+                )
+                reasoning = adapter_diagnostics.get("reasoning", "")
+                reasoning_details = adapter_diagnostics.get(
+                    "reasoning_details", []
+                )
+                usage = adapter_diagnostics.get("usage", {})
+                if usage:
+                    cost_tracker.record_from_usage(
+                        model_name,
+                        usage.get("prompt_tokens", 0),
+                        usage.get("completion_tokens", 0),
+                        provider_cost=usage.get("cost"),
+                    )
             if collect_metrics:
                 metrics_collector.record_error(e, prompt_text)
 
@@ -725,7 +759,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
 
         run_log.record(
             entry_id=entry.get("id"), model=model_name, provider=adapter_name,
-            latency=duration, retries=retries_used,
+            latency=duration, tokens=usage, cost=usage.get("cost"),
+            retries=retries_used,
             error=error_msg, error_type=error_type,
         )
         return result_data
@@ -749,6 +784,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         start_time = time.time()
         conversation = []
         turn_responses = []
+        sequence_usage = []
+        sequence_cost = 0.0
         success = True
         error_msg = None
         mt_error_type = None
@@ -812,10 +849,15 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     )
                     turn_usage = turn_diagnostics.get("usage", {})
                     if turn_usage:
+                        sequence_usage.append(turn_usage)
+                        provider_cost = turn_usage.get("cost")
+                        if provider_cost is not None:
+                            sequence_cost += float(provider_cost)
                         cost_tracker.record_from_usage(
                             model_name,
                             turn_usage.get("prompt_tokens", 0),
                             turn_usage.get("completion_tokens", 0),
+                            provider_cost=provider_cost,
                         )
                 elif adapter_name in ("deepseek", "deepseek_r1"):
                     try:
@@ -876,6 +918,22 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 turn_responses.append(turn_entry)
 
             except Exception as e:
+                if adapter_name == "openrouter":
+                    failed_diagnostics = getattr(
+                        e, "promptpressure_diagnostics", {}
+                    )
+                    failed_usage = failed_diagnostics.get("usage", {})
+                    if failed_usage:
+                        sequence_usage.append(failed_usage)
+                        provider_cost = failed_usage.get("cost")
+                        if provider_cost is not None:
+                            sequence_cost += float(provider_cost)
+                        cost_tracker.record_from_usage(
+                            model_name,
+                            failed_usage.get("prompt_tokens", 0),
+                            failed_usage.get("completion_tokens", 0),
+                            provider_cost=provider_cost,
+                        )
                 error_msg = f"Turn {turn_idx}: {str(e)}"
                 mt_error_type = classify_error(e)
                 success = False
@@ -958,7 +1016,10 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
 
         run_log.record(
             entry_id=entry.get("id"), model=model_name, provider=adapter_name,
-            latency=duration, error=error_msg, error_type=seq_error_type,
+            latency=duration,
+            tokens={"turns": sequence_usage} if sequence_usage else {},
+            cost=sequence_cost if sequence_usage else None,
+            error=error_msg, error_type=seq_error_type,
             multi_turn=True, turns=len(turn_responses),
         )
         return result_data
@@ -1128,7 +1189,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     if infra_errors or model_errors or other_errors:
         print(f"  errors:   {infra_errors + model_errors + other_errors}")
         if infra_errors:
-            print(f"    infra:  {infra_errors} (rate limit/timeout/503, after {max_retries} retries)")
+            print(f"    infra:  {infra_errors} (provider/transport failures)")
         if model_errors:
             print(f"    model:  {model_errors} (real failures)")
         if other_errors:
