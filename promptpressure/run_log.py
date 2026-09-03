@@ -15,24 +15,49 @@ Usage:
 
 import json
 import os
-from datetime import datetime
+from copy import deepcopy
+from datetime import datetime, timezone
+
+from promptpressure.manifest import manifest_digest, write_manifest
+
+
+def _utc_timestamp():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 class RunLog:
     """Structured JSONL logger for eval run requests."""
 
-    def __init__(self, output_dir):
+    def __init__(self, output_dir, manifest=None):
         os.makedirs(output_dir, exist_ok=True)
         self._path = os.path.join(output_dir, "run.jsonl")
-        self._file = open(self._path, "w", encoding="utf-8")
+        manifest_snapshot = None
+        if manifest is not None:
+            manifest_snapshot = deepcopy(manifest)
+            expected_digest = manifest_digest(manifest_snapshot)
+            if manifest_snapshot.get("manifest_digest") != expected_digest:
+                raise ValueError("manifest_digest does not match manifest contents")
+
+        self._file = open(self._path, "x", encoding="utf-8")
+        try:
+            if manifest_snapshot is not None:
+                write_manifest(output_dir, manifest_snapshot)
+        except Exception:
+            self._file.close()
+            os.unlink(self._path)
+            raise
         self._count = 0
 
         # write header line
-        self._file.write(json.dumps({
+        header = {
             "type": "header",
-            "ts": datetime.utcnow().isoformat() + "Z",
+            "ts": _utc_timestamp(),
             "version": "1",
-        }) + "\n")
+        }
+        if manifest_snapshot is not None:
+            header["manifest"] = manifest_snapshot
+            header["manifest_digest"] = manifest_snapshot["manifest_digest"]
+        self._file.write(json.dumps(header) + "\n")
 
     def record(self, entry_id, model, provider=None, latency=0.0,
                tokens=None, cost=None, retries=0,
@@ -43,7 +68,7 @@ class RunLog:
         line = {
             "type": "request",
             "seq": self._count,
-            "ts": datetime.utcnow().isoformat() + "Z",
+            "ts": _utc_timestamp(),
             "entry_id": entry_id,
             "model": model,
             "provider": provider,
@@ -63,7 +88,7 @@ class RunLog:
         """Write summary line and close the file."""
         self._file.write(json.dumps({
             "type": "summary",
-            "ts": datetime.utcnow().isoformat() + "Z",
+            "ts": _utc_timestamp(),
             "total_requests": self._count,
         }) + "\n")
         self._file.close()

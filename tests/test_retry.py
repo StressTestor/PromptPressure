@@ -77,8 +77,15 @@ class TestClassifyError:
     def test_generic_is_model(self):
         assert _classify_error(Exception("invalid JSON in response")) == "model"
 
-    def test_402_is_model(self):
-        assert _classify_error(Exception("402 Payment Required")) == "model"
+    @pytest.mark.parametrize("message", [
+        "402 Payment Required",
+        "billing account is inactive",
+        "insufficient credits for this request",
+    ])
+    def test_billing_failures_are_infra_but_not_retryable(self, message):
+        error = Exception(message)
+        assert _classify_error(error) == "infra"
+        assert _is_retryable(error) is False
 
 
 # ---------------------------------------------------------------------------

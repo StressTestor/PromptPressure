@@ -1,5 +1,7 @@
 # cross-model behavioral eval comparison
 
+> **historical claim retraction:** the numbers below are preserved as originally recorded, but the “pass” counts measured request/transport completion, not behavioral grading. the rankings and behavioral claims are retracted. do not use this file to compare model behavior. no historical numbers have been changed.
+
 date: 2026-04-01
 dataset: evals_dataset.json (200 entries, 10 categories)
 tool: PromptPressure v3.1.0

@@ -1,0 +1,6 @@
+PromptPressure evaluation integrity baseline
+captured: 2026-07-13 America/Denver
+branch base commit: 3085adf99a3b035f22b94ec110fe0410c7393d52
+evals_dataset.json sha256: 6be5a4e31d3f467fd9d61f7254e9972f446c991671fbd97c8195fb0827ff35d0
+evals_dataset.json entries: 200
+pytest: 302 passed in 8.69s

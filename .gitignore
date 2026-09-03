@@ -9,6 +9,8 @@ venv/
 .env
 *.egg-info/
 .gstack/
+.octo/
+.claude-octopus/
 
 # packaging artifacts
 dist/
@@ -23,3 +25,6 @@ outputs/*.zip
 
 # drift suite run transcripts (reproducible via `pp run`, can be large)
 outputs/drift/
+
+# local mock-provider verification artifacts
+outputs_mock/

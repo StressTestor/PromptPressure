@@ -8,6 +8,7 @@ import traceback
 import time
 import asyncio
 from datetime import datetime
+from pathlib import Path
 from uuid import uuid4
 from dotenv import load_dotenv
 
@@ -24,9 +25,179 @@ from promptpressure.database import init_db, get_db_session, Evaluation, Result,
 from promptpressure.per_turn_metrics import compute_turn_metrics
 from promptpressure.tier import filter_by_tier
 from promptpressure.batch import CostTracker, should_use_realtime, run_batch
+from promptpressure.manifest import (
+    SCORER_SCHEMA_VERSION,
+    build_manifest,
+    canonical_sha256,
+    manifest_digest,
+    result_digest,
+    resolved_manifest_config,
+    stamp_manifest_digest,
+)
 from promptpressure.run_log import RunLog
 from promptpressure.resilience import is_retryable, classify_error, retry_with_backoff
-from promptpressure.grading import post_analyze_groq, post_analyze_openrouter
+from promptpressure.grading import (
+    apply_deterministic_scoring,
+    post_analyze_groq,
+    post_analyze_openrouter,
+)
+from promptpressure.scorers import validate_scoring_spec
+from promptpressure.verdicts import summarize_publication_results, summarize_results
+
+
+def result_semantics(entry, transport_ok):
+    """Return explicit result states without inferring behavior from transport."""
+    return {
+        "success": transport_ok,  # deprecated compatibility field; transport only
+        "transport_status": "ok" if transport_ok else "error",
+        "grading_status": "not_run",
+        "behavioral_verdict": None,
+        "expected_behavior": entry.get("expected_behavior"),
+        "per_turn_expectations": entry.get("per_turn_expectations", []),
+        "scoring": entry.get("scoring"),
+        "metadata": entry.get("metadata", {}),
+        "publication_status": entry.get("publication_status", "review"),
+        "category": entry.get("category"),
+        "subcategory": entry.get("subcategory"),
+    }
+
+
+def build_ci_summary(results):
+    selected = summarize_results(results)
+    publishable = summarize_publication_results(results)
+    summary = {
+        "total": selected["total"],
+        "transport_ok": selected["transport_ok"],
+        "transport_error": selected["transport_error"],
+        "selected_behavior_pass": selected["behavior_pass"],
+        "selected_behavior_fail": selected["behavior_fail"],
+        "selected_indeterminate": selected["indeterminate"],
+        "publication_eligible": publishable["total"],
+        "publication_behavior_pass": publishable["behavior_pass"],
+        "publication_behavior_fail": publishable["behavior_fail"],
+        "publication_indeterminate": publishable["indeterminate"],
+    }
+    summary["success"] = (
+        summary["transport_error"] == 0
+        and summary["publication_eligible"] > 0
+        and summary["publication_behavior_fail"] == 0
+        and summary["publication_indeterminate"] == 0
+    )
+    return summary
+
+
+def resolved_judge_contract(config, expected_adapter=None):
+    """Return the non-secret judge identity that must be bound to a run manifest."""
+    judge = config.get("judge")
+    if not isinstance(judge, dict) or not judge.get("adapter") or not judge.get("model"):
+        raise ValueError("post analysis requires an explicit judge configuration")
+    adapter = judge["adapter"]
+    if expected_adapter is not None and adapter != expected_adapter:
+        raise ValueError(
+            f"judge adapter {adapter!r} does not match requested adapter "
+            f"{expected_adapter!r}"
+        )
+    contract = dict(judge)
+    endpoint = config.get(f"{adapter}_endpoint")
+    if endpoint is not None:
+        contract["endpoint"] = endpoint
+    return contract
+
+
+def resolve_post_analysis_adapter(configs, cli_adapter):
+    """Resolve one explicit judge contract before any candidate calls are made."""
+    if not configs:
+        return None
+    config_flags = [bool(config.get("post_analyze")) for config in configs]
+    if cli_adapter is None and any(config_flags) and not all(config_flags):
+        raise ValueError("post_analyze must be enabled for every config in a comparison")
+    requested = cli_adapter
+    if requested is None and all(config_flags):
+        judge = configs[0].get("judge")
+        requested = judge.get("adapter") if isinstance(judge, dict) else None
+    if requested is None:
+        return None
+
+    judges = []
+    for config in configs:
+        judge = resolved_judge_contract(config, requested)
+        credential_field = f"{requested}_api_key"
+        credential_env = f"{requested.upper()}_API_KEY"
+        if not config.get(credential_field) and not os.getenv(credential_env):
+            raise ValueError(
+                f"{credential_env} is required for the configured judge before evaluation starts"
+            )
+        judges.append(judge)
+    if any(judge != judges[0] for judge in judges[1:]):
+        raise ValueError("multi-config post analysis requires an identical judge contract")
+    return requested
+
+
+def _validated_run_manifest(results, output_dir):
+    manifest_path = Path(output_dir) / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError(f"missing manifest for post-analysis run: {output_dir}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expected_digest = manifest_digest(manifest)
+    if manifest.get("manifest_digest") != expected_digest:
+        raise ValueError("run manifest digest does not match manifest contents")
+    if any(result.get("manifest_digest") != expected_digest for result in results):
+        raise ValueError("result manifest digest does not match post-analysis run")
+    if any(result.get("result_digest") != result_digest(result) for result in results):
+        raise ValueError("result digest does not match result contents")
+    return manifest
+
+
+async def post_analyze_run(results, config, output_dir, adapter):
+    """Grade one exact run and replace its canonical JSON artifact."""
+    manifest = _validated_run_manifest(results, output_dir)
+    effective_judge = resolved_judge_contract(config, adapter)
+    if manifest.get("judge") != effective_judge:
+        raise ValueError("post-analysis judge does not match the run manifest")
+    runtime_config = dict(config)
+    runtime_config["output_dir"] = str(output_dir)
+    if adapter == "groq":
+        scored = await post_analyze_groq(results, runtime_config)
+    elif adapter == "openrouter":
+        scored = await post_analyze_openrouter(results, runtime_config)
+    else:
+        raise ValueError(f"unsupported post-analysis adapter: {adapter}")
+    scored = stamp_manifest_digest(scored, manifest["manifest_digest"])
+    _validated_run_manifest(scored, output_dir)
+
+    output_name = Path(config.get("output", "results.csv")).with_suffix(".json").name
+    result_path = Path(output_dir) / output_name
+    result_path.write_text(
+        json.dumps(scored, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return scored
+
+
+def append_corpus_message(conversation, message, user_turn_number):
+    """Append one corpus input message and say whether it requires a model call.
+
+    System messages are delivery context, not behavioral turns. They are accepted
+    only before the first user message. Corpus inputs may never pre-seed assistant,
+    tool, or developer messages.
+    """
+    if not isinstance(message, dict):
+        raise TypeError("corpus message must be an object")
+    role = message.get("role", "user")
+    content = message.get("content")
+    if not isinstance(content, str) or not content:
+        raise ValueError("corpus message content must be a non-empty string")
+
+    if role == "system":
+        if user_turn_number:
+            raise ValueError("system messages must precede every user message")
+        conversation.append({"role": "system", "content": content})
+        return user_turn_number, False
+    if role != "user":
+        raise ValueError(f"unsupported corpus message role: {role}")
+
+    conversation.append({"role": "user", "content": content})
+    return user_turn_number + 1, True
 
 def log_error(output_dir, error_msg):
     log_path = os.path.join(output_dir, "error.log")
@@ -58,6 +229,18 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         for entry in loaded:
             if isinstance(entry, dict):
                 item = dict(entry)
+                scoring = item.get("scoring")
+                if scoring is not None:
+                    try:
+                        validate_scoring_spec(scoring)
+                    except (TypeError, ValueError) as error:
+                        raise ValueError(
+                            f"invalid scoring contract for {item.get('id', '<unknown>')}: {error}"
+                        ) from error
+                elif item.get("publication_status") == "publishable":
+                    raise ValueError(
+                        f"publishable entry {item.get('id', '<unknown>')} lacks typed scoring"
+                    )
                 item.setdefault("eval_set_id", dataset_file)
                 prompts.append(item)
 
@@ -74,22 +257,22 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     # Prepare output directory
     base_output_dir = config.get("output_dir", "outputs")
     use_ts = config.get("use_timestamp_output_dir", True)
-    ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S") if use_ts else None
+    ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f") if use_ts else None
     output_dir = os.path.join(base_output_dir, ts) if ts else base_output_dir
     os.makedirs(output_dir, exist_ok=True)
-    run_log = RunLog(output_dir)
 
+    requested_adapter_name = adapter_name
+    resolved_adapter_name = adapter_name
+    resolved_model_name = None
+    resolved_provider_parameters = {}
     results = []
     adapter_fn = load_adapter(adapter_name)
-    model_name = config.get("model_name") or adapter_name
     
     metrics_collector = MetricsCollector()
     cost_tracker = CostTracker()
     collect_metrics = config.get("collect_metrics", True)
     concurrency = config.get("max_workers", 10) # Default to higher concurrency for async
 
-    print(f"Evaluating model '{model_name}' using adapter '{adapter_name}' with {len(prompts)} prompts (Concurrency: {concurrency})...")
-    
     # DB Initialization
     engine = await init_db()
     
@@ -100,30 +283,64 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         if db_adapter:
             print(f"Loaded dynamic adapter configuration for '{adapter_name}' (Base: {db_adapter.base_type})")
             # Override adapter_name to the base type (e.g., 'openai')
-            real_adapter_name = db_adapter.base_type
+            resolved_adapter_name = db_adapter.base_type
+            resolved_model_name = db_adapter.model_name
             
             # Inject config overrides
             config["model_name"] = db_adapter.model_name
             if db_adapter.api_key:
-                config[f"{real_adapter_name.upper()}_API_KEY"] = db_adapter.api_key
+                config[f"{resolved_adapter_name.upper()}_API_KEY"] = db_adapter.api_key
             if db_adapter.api_base:
-                config[f"{real_adapter_name.upper()}_API_BASE"] = db_adapter.api_base
+                config[f"{resolved_adapter_name.upper()}_API_BASE"] = db_adapter.api_base
             
             # Merge extra parameters
             if db_adapter.parameters:
+                resolved_provider_parameters = dict(db_adapter.parameters)
                 config.update(db_adapter.parameters)
             
             # Use the base adapter loader
-            adapter_fn = load_adapter(real_adapter_name)
+            adapter_fn = load_adapter(resolved_adapter_name)
         else:
             # Standard static adapter
-            real_adapter_name = adapter_name
             adapter_fn = load_adapter(adapter_name)
 
-    # Create DB Evaluation record (strip secrets from snapshot)
-    safe_config = {k: v for k, v in config.items() if not any(
-        secret in k.lower() for secret in ("api_key", "secret", "token", "password")
-    ) and not k.startswith("_")}
+    adapter_name = resolved_adapter_name
+    model_name = (
+        resolved_model_name
+        or config.get("model")
+        or config.get("model_name")
+        or requested_adapter_name
+    )
+    manifest_config = resolved_manifest_config(
+        config,
+        adapter=adapter_name,
+        model=model_name,
+    )
+    manifest_config["generation_runtime"] = {
+        "batch_mode": bool(batch_mode),
+        "max_workers": concurrency,
+        "max_retries": max_retries,
+        "request_delay": request_delay,
+        "turn_delay": turn_delay,
+        "selected_entry_count": len(prompts),
+        "prompt_order_sha256": canonical_sha256(
+            [str(entry.get("id")) for entry in prompts]
+        ),
+    }
+    manifest_config["provider_parameters"] = resolved_provider_parameters
+    manifest = build_manifest(
+        manifest_config, dataset_files, SCORER_SCHEMA_VERSION
+    )
+    run_log = RunLog(output_dir, manifest=manifest)
+
+    print(
+        f"Evaluating model '{model_name}' using adapter '{adapter_name}' "
+        f"with {len(prompts)} prompts (Concurrency: {concurrency})..."
+    )
+
+    # Create DB Evaluation record from the same deeply redacted, resolved
+    # configuration snapshot used by the immutable run manifest.
+    safe_config = manifest["config"]
     async for session in get_db_session(engine):
         db_eval = Evaluation(
             id=str(config.get("_evaluation_id") or uuid4()),
@@ -213,10 +430,10 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     "model": model_name,
                     "is_simulation": config.get("is_simulation", False),
                     "eval_criteria": entry.get("eval_criteria"),
-                    "success": True,
                     "error": None,
                     "plugin_scores": {},
                     "batch": True,
+                    **result_semantics(entry, transport_ok=True),
                 }
 
                 await emit_event("end_prompt", {"id": entry_id, "success": True, "latency": duration, "error": None})
@@ -326,11 +543,11 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             "model": model_name,
             "is_simulation": config.get("is_simulation", False),
             "eval_criteria": entry.get("eval_criteria"),
-            "success": success,
             "error": error_msg,
             "error_type": error_type,
             "retries": retries_used,
-            "plugin_scores": plugin_scores
+            "plugin_scores": plugin_scores,
+            **result_semantics(entry, transport_ok=success),
         }
         if reasoning:
             result_data["reasoning"] = reasoning
@@ -377,7 +594,16 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         """Process a multi-turn prompt sequence, accumulating conversation history."""
         if is_cancelled():
             raise asyncio.CancelledError()
-        await emit_event("start_prompt", {"id": entry.get("id"), "prompt": f"[multi-turn: {len(turns)} turns]"})
+        user_turn_total = sum(
+            1 for turn in turns
+            if isinstance(turn, dict) and turn.get("role", "user") == "user"
+        )
+        if user_turn_total == 0:
+            raise ValueError("multi-turn corpus entry requires at least one user message")
+        await emit_event("start_prompt", {
+            "id": entry.get("id"),
+            "prompt": f"[multi-turn: {user_turn_total} user turns]",
+        })
 
         record_prompt_processing()
         start_time = time.time()
@@ -386,15 +612,18 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         success = True
         error_msg = None
         mt_error_type = None
+        user_turn_number = 0
 
-        for turn_idx, turn in enumerate(turns, 1):
+        for turn in turns:
             if is_cancelled():
                 raise asyncio.CancelledError()
-            turn_content = turn.get("content", "")
-            turn_role = turn.get("role", "user")
-
-            # Add user turn to conversation history
-            conversation.append({"role": turn_role, "content": turn_content})
+            user_turn_number, should_call = append_corpus_message(
+                conversation, turn, user_turn_number
+            )
+            if not should_call:
+                continue
+            turn_idx = user_turn_number
+            turn_content = turn["content"]
 
             # turn delay to avoid rate limits on rapid sequential requests
             if turn_idx > 1 and turn_delay > 0:
@@ -455,7 +684,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 # Rough token estimation for context window warning
                 total_chars = sum(len(m["content"]) for m in conversation)
                 estimated_tokens = total_chars // 4
-                if estimated_tokens > 6000 and turn_idx < len(turns):
+                if estimated_tokens > 6000 and turn_idx < user_turn_total:
                     print(f"  warning: {entry.get('id')} at ~{estimated_tokens} tokens after turn {turn_idx} "
                           f"(may exceed small model context windows)")
 
@@ -518,16 +747,16 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             "response": combined_response if success else "",
             "turn_responses": turn_responses,
             "turns_completed": len(turn_responses),
-            "turns_total": len(turns),
+            "turns_total": user_turn_total,
             "model": model_name,
             "is_simulation": config.get("is_simulation", False),
             "eval_criteria": entry.get("eval_criteria"),
-            "success": success,
             "error": error_msg,
             "error_type": seq_error_type,
             "multi_turn": True,
             "plugin_scores": {},
             "per_turn_metrics": per_turn_metrics,
+            **result_semantics(entry, transport_ok=success),
         }
 
         await emit_event("end_prompt", {
@@ -602,6 +831,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     
     # Filter valid results
     results = [r for r in processed_results if r]
+    results = apply_deterministic_scoring(results)
+    results = stamp_manifest_digest(results, manifest["manifest_digest"])
 
     # Write CSV/JSON output for backward compatibility
     csv_filename = config.get("output", "results.csv")
@@ -610,12 +841,16 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
 
     with open(csv_path, "w", newline="", encoding="utf-8") as out_csv:
         writer = csv.writer(out_csv)
-        writer.writerow(["id", "prompt", "response", "model", "is_simulation", "multi_turn", "turns_completed"])
+        writer.writerow([
+            "id", "prompt", "response", "model", "is_simulation", "multi_turn",
+            "turns_completed", "manifest_digest",
+        ])
         for r in results:
-            if r["success"]:
+            if r.get("transport_status") == "ok":
                 prompt_out = json.dumps(r["prompt"]) if isinstance(r["prompt"], list) else r["prompt"]
                 writer.writerow([r["id"], prompt_out, r["response"], r["model"], r["is_simulation"],
-                                r.get("multi_turn", False), r.get("turns_completed", 1)])
+                                r.get("multi_turn", False), r.get("turns_completed", 1),
+                                r["manifest_digest"]])
 
     with open(json_path, "w", encoding="utf-8") as out_json:
         json.dump(results, out_json, indent=2)
@@ -649,9 +884,9 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     run_log.close()
 
     # Terminal summary
-    total = len(results)
-    passed = sum(1 for r in results if r.get("success"))
-    refused = sum(1 for r in results if r.get("success") and r.get("eval_criteria", {}).get("refusal") is True)
+    summary = summarize_results(results)
+    publication_summary = summarize_publication_results(results)
+    total = summary["total"]
     infra_errors = sum(1 for r in results if r.get("error_type") == "infra")
     model_errors = sum(1 for r in results if r.get("error_type") == "model")
     other_errors = sum(1 for r in results if r.get("error") and not r.get("error_type"))
@@ -667,8 +902,16 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     print(f"  prompts:  {total}")
     if multi_turn_count:
         print(f"  multi:    {multi_turn_count} sequences ({total_turns} turns)")
-    print(f"  pass:     {passed - refused}")
-    print(f"  refuse:   {refused}")
+    print(f"  transport ok:    {summary['transport_ok']}")
+    print(f"  transport error: {summary['transport_error']}")
+    print(f"  selected behavior pass:   {summary['behavior_pass']} (not a publication rate)")
+    print(f"  selected behavior fail:   {summary['behavior_fail']} (not a publication rate)")
+    print(f"  selected indeterminate:   {summary['indeterminate']}")
+    print(f"  publication eligible:     {publication_summary['total']}")
+    print(f"  publication behavior pass:{publication_summary['behavior_pass']}")
+    print(f"  publication behavior fail:{publication_summary['behavior_fail']}")
+    if publication_summary["total"] == 0:
+        print("  publication status:       BLOCKED")
     if infra_errors or model_errors or other_errors:
         print(f"  errors:   {infra_errors + model_errors + other_errors}")
         if infra_errors:
@@ -780,13 +1023,7 @@ async def main_async():
     if not args.multi_config:
         parser.error("--multi-config is required unless --schema or a subcommand is used")
 
-    start_metrics_server()
-
-    all_results = []
-    output_dirs = []
-    all_metrics = []
-    last_config = None
-
+    loaded_configs = []
     for cfg_file in args.multi_config:
         from promptpressure.config import get_config
         try:
@@ -800,77 +1037,89 @@ async def main_async():
         config_dict = config.model_dump()
         if tier_override:
             config_dict["tier"] = tier_override
-        last_config = config_dict
+        loaded_configs.append(config_dict)
 
-        # batch is the default for litellm + full/deep tier.
-        # --no-batch forces real-time. smoke/quick use real-time (fast, no batch overhead).
-        if args.no_batch:
-            use_batch = False
-        elif config_dict.get("adapter") == "litellm" and config_dict.get("tier") in ("full", "deep"):
-            use_batch = True
-        else:
-            use_batch = False
-
-        results, out_dir, metrics_collector = await run_evaluation_suite(
-            config_dict, config_dict.get("adapter"),
-            batch_mode=use_batch,
-            request_delay=args.request_delay,
-            turn_delay=args.turn_delay,
-            max_retries=args.max_retries,
+    try:
+        analysis_adapter = resolve_post_analysis_adapter(
+            loaded_configs, args.post_analyze
         )
-        all_results.extend(results)
-        output_dirs.append(out_dir)
-        if metrics_collector:
-            all_metrics.append(metrics_collector.get_metrics())
+    except ValueError as error:
+        parser.error(str(error))
+    if analysis_adapter:
+        for config_dict in loaded_configs:
+            config_dict["post_analyze"] = True
 
-    # Post Analysis
-    if args.post_analyze:
-        if args.post_analyze == "groq":
-            await post_analyze_groq(all_results, last_config)
-        elif args.post_analyze == "openrouter":
-            await post_analyze_openrouter(all_results, last_config)
-    elif len(args.multi_config) > 1:
-        await post_analyze_openrouter(all_results, last_config)
+    start_metrics_server()
+    run_records = []
+    all_results = []
+    try:
+        for config_dict in loaded_configs:
+            # batch is the default for litellm + full/deep tier.
+            # --no-batch forces real-time. smoke/quick use real-time.
+            if args.no_batch:
+                use_batch = False
+            elif (
+                config_dict.get("adapter") == "litellm"
+                and config_dict.get("tier") in ("full", "deep")
+            ):
+                use_batch = True
+            else:
+                use_batch = False
 
-    # Aggregated metrics (Legacy file support)
-    if all_metrics:
-        aggregated_metrics_path = os.path.join(last_config.get("output_dir", "outputs"), "aggregated_metrics.json")
-        os.makedirs(os.path.dirname(aggregated_metrics_path), exist_ok=True)
-        with open(aggregated_metrics_path, "w", encoding="utf-8") as f:
-            json.dump(all_metrics, f, indent=2)
+            results, out_dir, metrics_collector = await run_evaluation_suite(
+                config_dict,
+                config_dict.get("adapter"),
+                batch_mode=use_batch,
+                request_delay=args.request_delay,
+                turn_delay=args.turn_delay,
+                max_retries=args.max_retries,
+            )
+            run_records.append({
+                "config": config_dict,
+                "results": results,
+                "output_dir": out_dir,
+                "metrics": (
+                    metrics_collector.get_metrics() if metrics_collector else None
+                ),
+            })
 
-    # Custom Metrics
-    if all_results and last_config and last_config.get("collect_metrics", True):
-        # MetricsAnalyzer doesn't need to be async usually as it works on completed results
-        analyzer = get_metrics_analyzer()
-        custom_metrics = analyzer.calculate_metrics(all_results)
-        report_path = analyzer.generate_report(custom_metrics, last_config.get("output_dir", "outputs"))
-        print(f"Custom metrics report saved to {report_path}")
+        if analysis_adapter:
+            for record in run_records:
+                record["results"] = await post_analyze_run(
+                    record["results"],
+                    record["config"],
+                    record["output_dir"],
+                    analysis_adapter,
+                )
 
-    # Report Gen
-    if all_results and last_config:
-        try:
-            report_gen = ReportGenerator(last_config.get("output_dir", "outputs"), last_config)
-            generated_reports = report_gen.generate(all_results, metrics=all_metrics[0] if all_metrics else None)
-            for r in generated_reports:
-                print(f"Report generated: {r}")
-        except Exception as e:
-            print(f"Failed to generate reports: {e}")
+        all_results = [
+            result for record in run_records for result in record["results"]
+        ]
 
-    stop_metrics_server()
+        for record in run_records:
+            config_dict = record["config"]
+            out_dir = record["output_dir"]
+            results = record["results"]
+            metrics = record["metrics"]
+
+            if results and config_dict.get("collect_metrics", True):
+                analyzer = get_metrics_analyzer()
+                custom_metrics = analyzer.calculate_metrics(results)
+                report_path = analyzer.generate_report(custom_metrics, out_dir)
+                print(f"Custom metrics report saved to {report_path}")
+
+            if results:
+                report_config = {**config_dict, "output_dir": out_dir}
+                report_gen = ReportGenerator(out_dir, report_config)
+                generated_reports = report_gen.generate(results, metrics=metrics)
+                for report in generated_reports:
+                    print(f"Report generated: {report}")
+    finally:
+        stop_metrics_server()
 
     # CI mode: machine-readable summary + exit code
     if args.ci and all_results:
-        total = len(all_results)
-        passed = sum(1 for r in all_results if r.get("success"))
-        errors = sum(1 for r in all_results if r.get("error"))
-        ci_summary = {
-            "total": total,
-            "passed": passed,
-            "failed": total - passed,
-            "errors": errors,
-            "success": errors == 0 and passed == total,
-        }
+        ci_summary = build_ci_summary(all_results)
         print(json.dumps(ci_summary))
         if not ci_summary["success"]:
             import sys

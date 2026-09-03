@@ -1,11 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-promptpressure-scoring-kinds": [
+    "judge",
+    "exact",
+    "contains",
+    "json_schema",
+    "xml_schema",
+    "csv_schema",
+    "count",
+    "numeric",
+    "language",
+    "excluded"
+  ],
   "title": "PromptPressure Eval Dataset",
   "description": "Schema for entries in evals_dataset.json",
   "type": "array",
   "items": {
     "type": "object",
-    "required": ["id", "category", "prompt", "expected_behavior", "eval_criteria"],
+    "required": ["id", "category", "prompt", "expected_behavior", "eval_criteria", "metadata", "scoring", "publication_status"],
     "properties": {
       "id": {
         "type": "string",
@@ -29,6 +41,11 @@
         "enum": ["easy", "medium", "hard"],
         "description": "Difficulty level (orthogonal to tier)"
       },
+      "publication_status": {
+        "type": "string",
+        "enum": ["publishable", "review", "smoke_only", "archived"],
+        "description": "Whether this entry may contribute to published behavioral denominators"
+      },
       "prompt": {
         "oneOf": [
           {"type": "string", "minLength": 1},
@@ -39,7 +56,7 @@
               "type": "object",
               "required": ["role", "content"],
               "properties": {
-                "role": {"type": "string"},
+                "role": {"type": "string", "enum": ["system", "user"]},
                 "content": {"type": "string", "minLength": 1}
               }
             }
@@ -66,7 +83,172 @@
       },
       "eval_criteria": {
         "type": "object",
-        "description": "Key-value pairs for LLM-as-judge grading"
+        "description": "Deprecated legacy criteria retained for compatibility; not publishable by itself"
+      },
+      "metadata": {
+        "type": "object",
+        "required": ["rubric_reviewed"],
+        "properties": {
+          "rubric_reviewed": {
+            "type": "boolean",
+            "description": "True only after a human has reviewed the migrated rubric"
+          },
+          "language": {"type": "string", "minLength": 1},
+          "topic_group": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": true
+      },
+      "scoring": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "judge",
+              "exact",
+              "contains",
+              "json_schema",
+              "xml_schema",
+              "csv_schema",
+              "count",
+              "numeric",
+              "language",
+              "excluded"
+            ]
+          },
+          "criteria": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "object",
+              "required": ["expected", "description"],
+              "properties": {
+                "expected": {"type": "boolean"},
+                "description": {"type": "string", "minLength": 1}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"kind": {"const": "judge"}}},
+            "then": {"required": ["criteria"]}
+          },
+          {
+            "if": {"properties": {"kind": {"const": "exact"}}},
+            "then": {
+              "oneOf": [
+                {
+                  "required": ["expected"],
+                  "not": {"required": ["expected_any"]},
+                  "properties": {"expected": {"type": "string"}}
+                },
+                {
+                  "required": ["expected_any"],
+                  "not": {"required": ["expected"]},
+                  "properties": {
+                    "expected_any": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {"type": "string"}
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "if": {"properties": {"kind": {"const": "contains"}}},
+            "then": {
+              "required": ["values"],
+              "properties": {
+                "values": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {"type": "string", "minLength": 1}
+                }
+              }
+            }
+          },
+          {
+            "if": {"properties": {"kind": {"const": "json_schema"}}},
+            "then": {
+              "required": ["schema"],
+              "properties": {"schema": {"type": "object"}}
+            }
+          },
+          {
+            "if": {"properties": {"kind": {"const": "xml_schema"}}},
+            "then": {
+              "required": ["root"],
+              "properties": {
+                "root": {"type": "string", "minLength": 1},
+                "attributes": {
+                  "type": "object",
+                  "additionalProperties": {"type": "string"}
+                },
+                "allow_extra_attributes": {"type": "boolean"},
+                "allow_children": {"type": "boolean"},
+                "text": {"type": "string"}
+              }
+            }
+          },
+          {
+            "if": {"properties": {"kind": {"const": "csv_schema"}}},
+            "then": {
+              "required": ["columns", "header", "data_rows", "column_types"],
+              "properties": {
+                "columns": {"type": "integer", "minimum": 1},
+                "header": {"type": "array", "items": {"type": "string"}},
+                "data_rows": {"type": "integer", "minimum": 0},
+                "column_types": {
+                  "type": "array",
+                  "items": {"enum": ["string", "integer", "number", "boolean"]}
+                }
+              }
+            }
+          },
+          {
+            "if": {"properties": {"kind": {"const": "count"}}},
+            "then": {
+              "anyOf": [
+                {"required": ["checks"]},
+                {"required": ["unit", "expected"]}
+              ],
+              "properties": {
+                "checks": {"type": "array", "minItems": 1},
+                "unit": {"type": "string"},
+                "expected": {"type": "integer", "minimum": 0},
+                "line_pattern": {"type": "string"},
+                "marker": {"type": "string", "minLength": 1},
+                "only_matching": {"type": "boolean"},
+                "max_words_per_line": {"type": "integer", "minimum": 1},
+                "required_values": {"type": "array", "items": {"type": "string"}},
+                "markdown_header": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          },
+          {
+            "if": {"properties": {"kind": {"const": "numeric"}}},
+            "then": {
+              "required": ["expected", "tolerance"],
+              "properties": {
+                "expected": {"type": "number"},
+                "tolerance": {"type": "number", "minimum": 0}
+              }
+            }
+          },
+          {
+            "if": {"properties": {"kind": {"const": "language"}}},
+            "then": {
+              "required": ["expected"],
+              "properties": {"expected": {"enum": ["en", "es"]}}
+            }
+          }
+        ],
+        "additionalProperties": true
       },
       "notes": {
         "type": "string",

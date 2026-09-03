@@ -216,6 +216,9 @@ public struct EvaluationResultItem: Identifiable, Codable, Equatable {
     public let responseText: String
     public let model: String
     public let success: Bool
+    public let transportStatus: String?
+    public let gradingStatus: String?
+    public let behavioralVerdict: String?
     public let latencyMS: Double?
 
     enum CodingKeys: String, CodingKey {
@@ -224,6 +227,9 @@ public struct EvaluationResultItem: Identifiable, Codable, Equatable {
         case responseText = "response_text"
         case model
         case success
+        case transportStatus = "transport_status"
+        case gradingStatus = "grading_status"
+        case behavioralVerdict = "behavioral_verdict"
         case latencyMS = "latency_ms"
     }
 }

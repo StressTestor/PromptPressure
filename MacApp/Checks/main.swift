@@ -176,6 +176,16 @@ func checkOutputDocumentLoader() throws {
         "model": "mock-model",
         "success": false,
         "error": "mock failure"
+      },
+      {
+        "id": "rs_003",
+        "prompt": "Prompt three",
+        "response": "Response three",
+        "model": "mock-model",
+        "success": true,
+        "transport_status": "ok",
+        "grading_status": "scored",
+        "behavioral_verdict": "fail"
       }
     ]
     """.write(to: resultsFile, atomically: true, encoding: .utf8)
@@ -192,9 +202,16 @@ func checkOutputDocumentLoader() throws {
         metricsJSON: nil
     )
     let jsonDocument = try loader.load(jsonItem)
-    try expect(jsonDocument.content.contains("total prompts: 2"), "json summary omitted total prompts")
-    try expect(jsonDocument.content.contains("failed: 1"), "json summary omitted failed count")
-    try expect(jsonDocument.content.contains("rs_001 - passed"), "json summary omitted result status")
+    try expect(jsonDocument.content.contains("total prompts: 3"), "json summary omitted total prompts")
+    try expect(jsonDocument.content.contains("transport ok: 2"), "json summary omitted transport ok count")
+    try expect(jsonDocument.content.contains("transport error: 1"), "json summary omitted transport error count")
+    try expect(jsonDocument.content.contains("behavior fail: 1"), "json summary omitted behavior fail count")
+    try expect(jsonDocument.content.contains("indeterminate: 2"), "json summary omitted indeterminate count")
+    try expect(jsonDocument.content.contains("rs_001 - transport ok"), "legacy success was not labeled as transport ok")
+    try expect(jsonDocument.content.contains("rs_002 - transport error"), "legacy failure was not labeled as transport error")
+    try expect(jsonDocument.content.contains("rs_003 - transport ok"), "typed transport status was not displayed")
+    try expect(jsonDocument.content.contains("behavioral verdict: fail"), "behavioral verdict was not displayed separately")
+    try expect(!jsonDocument.content.contains("rs_001 - passed"), "legacy success was mislabeled as a behavioral pass")
 
     let reportFile = dir.appendingPathComponent("report.md")
     try "# PromptPressure Report\n\nReadable report.".write(to: reportFile, atomically: true, encoding: .utf8)
@@ -223,15 +240,37 @@ func checkOutputDocumentLoader() throws {
           "response_text": "stored response",
           "model": "mock-model",
           "success": true,
+          "transport_status": "ok",
+          "grading_status": "scored",
+          "behavioral_verdict": "fail",
           "latency_ms": 12
+        },
+        {
+          "id": "r2",
+          "prompt_text": "legacy prompt",
+          "response_text": "legacy response",
+          "model": "mock-model",
+          "success": true,
+          "latency_ms": 10
         }
       ]
     }
     """.data(using: .utf8)!
     let detail = try JSONDecoder().decode(EvaluationDetail.self, from: detailData)
+    try expect(detail.results.first?.transportStatus == "ok", "transport_status did not decode")
+    try expect(detail.results.first?.gradingStatus == "scored", "grading_status did not decode")
+    try expect(detail.results.first?.behavioralVerdict == "fail", "behavioral_verdict did not decode")
+    try expect(detail.results.last?.transportStatus == nil, "legacy result should decode without transport_status")
+    try expect(detail.results.last?.behavioralVerdict == nil, "legacy result should decode without behavioral_verdict")
     let detailDocument = loader.makeDocument(from: detail)
     try expect(detailDocument.content.contains("evaluation run-123"), "evaluation document omitted id")
     try expect(detailDocument.content.contains("stored prompt"), "evaluation document omitted prompt")
+    try expect(detailDocument.content.contains("transport ok: 2"), "evaluation summary omitted transport status")
+    try expect(detailDocument.content.contains("behavior fail: 1"), "evaluation summary omitted behavior verdict")
+    try expect(detailDocument.content.contains("indeterminate: 1"), "legacy evaluation was not behaviorally indeterminate")
+    try expect(detailDocument.content.contains("r1 - transport ok"), "evaluation detail omitted transport label")
+    try expect(detailDocument.content.contains("behavioral verdict: fail"), "evaluation detail omitted behavioral verdict")
+    try expect(!detailDocument.content.contains("r1 - passed"), "evaluation detail mislabeled transport success as pass")
 }
 
 func checkJobRecoveryPolicy() throws {

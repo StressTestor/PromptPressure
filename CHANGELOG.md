@@ -1,5 +1,23 @@
 # changelog
 
+## unreleased
+
+evaluation-integrity repair. historical transport-completion rankings are
+retracted, and the migrated 200-entry corpus is publication-blocked pending
+human rubric review and dimension coverage.
+
+### added
+- typed deterministic scorers and strict judge contracts with independent pinned judges
+- immutable run manifests with corpus, source, runtime, judge, and per-row checksums
+- exact 15-cell dimension coverage gates and cell-level inter-judge agreement gates
+- installed `ppcompare` command for manifest-matched diagnostic comparisons
+
+### changed
+- transport, grading, selected diagnostic verdicts, and publication-eligible verdicts are reported separately
+- corpus system instructions are delivered as system-role messages instead of bracketed user text
+- malformed scorer specs, mismatched judge provenance, incomparable manifests, and reused run directories fail closed
+- single-replicate comparisons are explicitly `diagnostic_only`; no new model ranking is published
+
 ## 3.3.0 - 2026-06-16
 
 the credibility release: a multi-turn drift corpus plus a judge that reports its own reliability. drift scores are only worth citing if the judge is calibrated, and the calibration is measured on the exact sequences being scored - never on the single-turn corpus.
