@@ -8,6 +8,9 @@ Run date: 2026-09-02
 
 The Muse result is an access or routing failure, not a behavioral model result.
 
+Muse access was unblocked on 2026-09-03 and its full real-time evaluation was
+recorded separately in `../2026-09-03_openrouter-muse-spark-1-3-contributor/`.
+
 ## gemini summary
 
 | field | result |

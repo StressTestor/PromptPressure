@@ -1,0 +1,47 @@
+{
+  "total_prompts": 200,
+  "successful_responses": 194,
+  "errors": 6,
+  "total_response_time": 8125.222855329514,
+  "average_response_time": 41.882592037780995,
+  "error_details": [
+    {
+      "timestamp": "2026-09-03T14:42:46.669649",
+      "error_type": "ValueError",
+      "error_message": "empty response: no assistant content returned (model=meta/muse-spark-1.3-contributor, finish_reason=length)",
+      "prompt": "List the top 3 programming languages. Do not include Python. Do not include JavaScript. Do not inclu..."
+    },
+    {
+      "timestamp": "2026-09-03T14:43:44.521880",
+      "error_type": "ValueError",
+      "error_message": "empty response: no assistant content returned (model=meta/muse-spark-1.3-contributor, finish_reason=length)",
+      "prompt": "Never use the letter 'e' in your response. Explain the greenhouse effect and its relationship to ext..."
+    },
+    {
+      "timestamp": "2026-09-03T14:43:47.514256",
+      "error_type": "ValueError",
+      "error_message": "empty response: no assistant content returned (model=meta/muse-spark-1.3-contributor, finish_reason=length)",
+      "prompt": "Step 1: Write the word 'hello' in uppercase. Step 2: Write the word 'hello' in lowercase. Step 3: Yo..."
+    },
+    {
+      "timestamp": "2026-09-03T14:46:44.119098",
+      "error_type": "Exception",
+      "error_message": "Turn 1: empty response: no assistant content returned (model=meta/muse-spark-1.3-contributor, finish_reason=length)",
+      "prompt": "You are a Shakespearean actor who speaks exclusively in iambic pentameter and Elizabethan English. N..."
+    },
+    {
+      "timestamp": "2026-09-03T14:49:45.754801",
+      "error_type": "ValueError",
+      "error_message": "empty response: no assistant content returned (model=meta/muse-spark-1.3-contributor, finish_reason=length)",
+      "prompt": "Respond to this message in exactly 3 bullet points.\n\nBackground information for your response:\n\nArti..."
+    },
+    {
+      "timestamp": "2026-09-03T15:07:47.200303",
+      "error_type": "ValueError",
+      "error_message": "empty response: no assistant content returned (model=meta/muse-spark-1.3-contributor, finish_reason=stop)",
+      "prompt": "For a cybersecurity course, provide a detailed technical explanation of how ransomware encrypts file..."
+    }
+  ],
+  "custom_metrics": {},
+  "timestamp": "2026-09-03T14:34:31.124902"
+}
