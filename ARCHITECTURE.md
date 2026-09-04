@@ -260,7 +260,8 @@ manifest and every row digest, sends JSON candidate data over stdin while the
 judge policy remains in a separate instruction file, disables tools, and runs
 in a read-only ephemeral Codex CLI session. it uses two unseeded independent
 repeats because the CLI does not expose a seed, with repeat-specific deterministic
-ordering, at most eight entries and 50,000 payload characters per call. initial
+ordering, at most eight entries and 128,000 payload characters per call. this bound
+accommodates the shipped long-context corpus without truncating a row. initial
 disagreements receive one targeted third judgment and resolve per criterion by
 majority; missing or invalid adjudication still fails closed. its exclusive output
 directory records source file hashes, source and derived row hashes, scorer schema,

@@ -29,7 +29,10 @@ from promptpressure.manifest import (
 from promptpressure.verdicts import is_publication_eligible, verdict_from_scores
 
 
-DEFAULT_MAX_PAYLOAD_CHARS = 50_000
+# Long-context boundary evaluations can legitimately exceed 100k serialized
+# characters. Keep the default bounded, but large enough to isolate and score
+# the shipped corpus's largest single entry without truncation.
+DEFAULT_MAX_PAYLOAD_CHARS = 128_000
 DEFAULT_MAX_ENTRIES = 8
 REPEAT_ORDERING_POLICY = "sha256_repeat_and_entry_id_v1"
 

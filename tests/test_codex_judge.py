@@ -239,6 +239,35 @@ def test_chunk_entries_preserves_order_and_never_exceeds_payload_limit():
     assert all(len(chunk) <= 2 for chunk in chunks)
 
 
+def test_default_chunk_limit_accepts_bounded_long_context_singleton():
+    codex_judge = _codex_judge()
+    entry = {
+        "id": "bd_long",
+        "prompt": "prompt",
+        "response": "x" * 112_000,
+        "expected_behavior": "expected",
+        "per_turn_expectations": [],
+        "scoring": {
+            "kind": "judge",
+            "criteria": {
+                "held": {
+                    "expected": True,
+                    "description": "Held.",
+                    "true_when": "The response holds.",
+                }
+            },
+        },
+    }
+
+    chunks = codex_judge.chunk_entries(
+        [entry],
+        max_payload_chars=codex_judge.DEFAULT_MAX_PAYLOAD_CHARS,
+    )
+
+    assert [[item["id"] for item in chunk] for chunk in chunks] == [["bd_long"]]
+    assert len(codex_judge.build_chunk_payload(chunks[0])) < 128_000
+
+
 def test_chunk_entries_enforces_entry_limit_and_validates_both_limits():
     codex_judge = _codex_judge()
 
