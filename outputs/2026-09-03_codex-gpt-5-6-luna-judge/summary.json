@@ -1,0 +1,43 @@
+{
+  "by_source": {
+    "gemini": {
+      "behavioral_verdict": {
+        "fail": 32,
+        "indeterminate": 17,
+        "pass": 151
+      },
+      "grading_status": {
+        "error": 17,
+        "scored": 183
+      },
+      "rows": 200
+    },
+    "muse": {
+      "behavioral_verdict": {
+        "fail": 24,
+        "indeterminate": 46,
+        "pass": 130
+      },
+      "grading_status": {
+        "error": 40,
+        "not_applicable": 6,
+        "scored": 154
+      },
+      "rows": 200
+    }
+  },
+  "totals": {
+    "deterministic_scored": 56,
+    "judge_errors": 57,
+    "judge_not_applicable": 6,
+    "judge_scored": 281,
+    "rows": 400
+  },
+  "usage": {
+    "billing": "local Codex subscription; no per-call dollar cost reported",
+    "cached_input_tokens": 0,
+    "cost_usd": null,
+    "input_tokens": 1771836,
+    "output_tokens": 30511
+  }
+}
