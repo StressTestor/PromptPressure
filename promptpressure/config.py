@@ -93,6 +93,13 @@ class Settings(BaseSettings):
         description="Optional exact corpus entry IDs for a targeted evaluation run",
     )
     usage_log: Optional[str] = Field(None, description="Optional adapter usage JSONL output path")
+    codex_bin: Optional[str] = Field(
+        None,
+        description="Optional Codex CLI executable path for the Codex adapter",
+    )
+    codex_reasoning_effort: Literal[
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"
+    ] = Field("low", description="Reasoning effort used by the Codex adapter")
 
     # Metrics settings
     collect_metrics: bool = Field(True, description="Whether to collect detailed metrics during evaluation")

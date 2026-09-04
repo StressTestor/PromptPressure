@@ -96,8 +96,8 @@ def test_providers_returns_list(client):
     ids = {p["id"] for p in body}
     assert {"ollama", "openrouter", "groq", "mock", "litellm",
             "openai", "deepseek_native", "deepseek", "claude_code",
-            "opencode-go", "lmstudio"} >= ids
-    assert {"ollama", "mock", "opencode-go"} <= ids
+            "codex", "opencode-go", "lmstudio"} >= ids
+    assert {"ollama", "mock", "codex", "opencode-go"} <= ids
     assert "opencode" not in ids
     assert "opencode-" + "".join(("z", "e", "n")) not in ids
 

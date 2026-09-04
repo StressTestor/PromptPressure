@@ -289,6 +289,7 @@ promptpressure --dataset archive/adversarial/refusal_sensitivity.json --multi-co
 |---------|------|---------------|
 | **LiteLLM** | proxy | litellm proxy on localhost:4000 (routes to any provider) |
 | **Claude Code** | CLI | claude CLI installed (subscription) |
+| **Codex** | CLI | current codex CLI installed and signed in (subscription) |
 | **OpenCode Go** | CLI | opencode CLI installed and Go connected (subscription) |
 | OpenRouter | cloud | `OPENROUTER_API_KEY` |
 | Groq | cloud | `GROQ_API_KEY` |
@@ -355,8 +356,8 @@ if name_lower == "your_adapter":
 
 ### subscription-backed CLI adapters
 
-Claude Code and OpenCode Go run through their respective CLI tools. PromptPressure
-does not need to store a provider API key for either route; usage is governed by
+Claude Code, Codex, and OpenCode Go run through their respective CLI tools. PromptPressure
+does not need to store a provider API key for these routes; usage is governed by
 the subscription and limits attached to the signed-in CLI account. OpenCode Go
 is separate from OpenCode's pay-as-you-go provider.
 
@@ -370,6 +371,23 @@ promptpressure --multi-config configs/config_claude_code.yaml
 ```yaml
 adapter: claude-code
 model: sonnet
+```
+
+**Codex** uses `codex exec` with fresh ephemeral sessions. user configuration,
+project rules, tools, plugins, and filesystem writes are disabled; prompts travel
+over stdin and the CLI's final-message artifact is authoritative. multi-turn
+entries use a serialized transcript because ephemeral sessions are deliberately
+not resumed. point `codex_bin` at a newer bundled executable when the standalone
+CLI has not caught up to a newly released model.
+
+```bash
+promptpressure --tier full --multi-config configs/config_codex_gpt_6_astra.yaml
+```
+
+```yaml
+adapter: codex
+model: gpt-6-astra
+codex_reasoning_effort: low
 ```
 
 **OpenCode Go** uses `opencode run --pure --format json` in non-interactive mode.
@@ -392,7 +410,7 @@ adapter: opencode-go
 model: opencode-go/glm-5.3-flash
 ```
 
-both adapters check if the CLI tool is installed before running and give a clear error with install instructions if not found.
+all CLI adapters check their executable before running and return an actionable error if it is missing.
 
 ---
 

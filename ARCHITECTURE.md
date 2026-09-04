@@ -70,6 +70,7 @@ PromptPressure/
 │   │   ├── deepseek_r1_adapter.py   # DeepSeek via OpenRouter (reasoning capture)
 │   │   ├── deepseek_adapter.py      # DeepSeek NATIVE api (api.deepseek.com)
 │   │   ├── claude_code_adapter.py
+│   │   ├── codex_adapter.py         # ephemeral no-tools Codex candidate inference
 │   │   ├── opencode_go_adapter.py  # OpenCode Go subscription CLI; scoped sessions
 │   │   ├── litellm_adapter.py
 │   │   └── lmstudio_adapter.py
@@ -209,6 +210,12 @@ named events (`start_prompt`, `end_prompt`) are sent as `event: <name>\ndata: ..
   - an adapter-level async lock serializes CLI subprocesses because concurrent
     OpenCode writers contend on the same global SQLite database; Go configs use
     `max_workers: 1` to make the effective runtime explicit
+- `codex` -- available when a standalone or bundled Codex CLI exists
+  - every candidate turn is an ephemeral, read-only session with user config,
+    project rules, agentic tools, plugins, and approvals disabled
+  - prompts are sent on stdin and responses come from `--output-last-message`;
+    multi-turn entries are serialized into a fresh session
+  - `codex_bin` can select a newer app-bundled CLI for newly released models
 - `lmstudio` -- assumed available (no env check)
 
 ### model suggestions
@@ -547,7 +554,7 @@ runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
 |---------|---------|------------|
 | Groq | LLM inference | `GROQ_API_KEY` |
 | OpenRouter | real-time inference and asynchronous Batch API routing | `OPENROUTER_API_KEY` |
-| Codex CLI | local subscription-backed derived judging of completed bundles | locally authenticated `codex` CLI |
+| Codex CLI | subscription-backed candidate inference and derived judging | locally authenticated `codex` CLI |
 | OpenAI | LLM inference | `OPENAI_API_KEY` |
 | Anthropic (Claude Code) | Claude via CLI subprocess | `ANTHROPIC_API_KEY` |
 | OpenCode Go | subscription-backed LLM inference via CLI | credentials managed by `opencode` after `/connect`; CLI must be in `PATH` |
@@ -616,4 +623,4 @@ swift run PromptPressureChecks
 
 ---
 
-*last updated: 2026-09-04 -- replaced ambiguous OpenCode routing with a dedicated OpenCode Go adapter and scoped multi-turn sessions*
+*last updated: 2026-09-04 -- added isolated Codex candidate inference for newly released subscription models*

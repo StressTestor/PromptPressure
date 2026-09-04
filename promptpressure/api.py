@@ -68,6 +68,7 @@ _PROVIDER_DEFS: List[Dict[str, Any]] = [
     {"id": "deepseek", "label": "DeepSeek R1 (via OpenRouter)", "env": "OPENROUTER_API_KEY",
      "models": ["deepseek/deepseek-r1"]},
     {"id": "claude_code", "label": "Claude Code", "env": "ANTHROPIC_API_KEY"},
+    {"id": "codex", "label": "Codex (subscription)"},
     {"id": "opencode-go", "label": "OpenCode Go (subscription)"},
     {"id": "lmstudio", "label": "LM Studio (local)"},
     {"id": "litellm", "label": "LiteLLM (multi-provider)",
@@ -87,6 +88,7 @@ PROVIDER_REMEDIATION_HINTS: dict[str, str] = {
     "deepseek_native": "Set DEEPSEEK_API_KEY in your environment.",
     "deepseek": "Set OPENROUTER_API_KEY in your environment (DeepSeek R1 routes via OpenRouter).",
     "claude_code": "Set ANTHROPIC_API_KEY in your environment.",
+    "codex": "Install or update the Codex CLI and sign in with your Codex account.",
     "opencode-go": (
         "Install the OpenCode CLI, use /connect to authenticate OpenCode Go, "
         "and ensure opencode is on your PATH."
@@ -1045,6 +1047,19 @@ async def _provider_status(definition: Dict[str, Any]) -> Dict[str, Any]:
         out["available"] = shutil.which("opencode") is not None
         if not out["available"]:
             out["reason"] = "opencode CLI not found on PATH"
+        return out
+
+    if pid == "codex":
+        bundled_bins = (
+            "/Applications/ChatGPT.app/Contents/Resources/codex",
+            "/Applications/Codex.app/Contents/Resources/codex",
+        )
+        out["available"] = bool(
+            shutil.which("codex")
+            or any(Path(path).is_file() for path in bundled_bins)
+        )
+        if not out["available"]:
+            out["reason"] = "Codex CLI not found"
         return out
 
     # lmstudio: no env to check
