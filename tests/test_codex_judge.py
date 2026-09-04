@@ -754,7 +754,7 @@ def test_score_bundle_rows_rechunks_repeats_and_targets_third_adjudication():
 
 def test_write_derived_bundle_is_atomic_and_refuses_existing_output(tmp_path):
     codex_judge = _codex_judge()
-    output = tmp_path / "derived"
+    output = tmp_path / "missing" / "nested" / "derived"
     manifest = {"artifact_kind": "derived_codex_judge", "manifest_digest": "a" * 64}
     results = {"candidate": [{"id": "one", "result_digest": "b" * 64}]}
     summary = {

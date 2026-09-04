@@ -1118,7 +1118,10 @@ def write_derived_bundle(
     summary: Mapping[str, Any],
 ) -> dict[str, Path]:
     """Atomically create a new derived bundle without replacing any artifact."""
-    output = Path(output_dir).resolve()
+    output = Path(output_dir).expanduser()
+    if not output.is_absolute():
+        output = Path.cwd() / output
+    output = output.absolute()
     if output.exists():
         raise FileExistsError(f"derived output already exists: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
