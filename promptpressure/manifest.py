@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 
-MANIFEST_VERSION = 1
-SCORER_SCHEMA_VERSION = 1
+MANIFEST_VERSION = 2
+SCORER_SCHEMA_VERSION = 2
 REDACTED = "[REDACTED]"
 
 _SENSITIVE_KEYS = {
@@ -166,6 +166,59 @@ def resolved_manifest_config(
     return resolved
 
 
+def effective_generation_parameters(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Describe the request parameters and provider route actually used.
+
+    The configured defaults remain in ``config`` for auditability. This projection
+    records whether optional parameters were transmitted so an omitted provider
+    default cannot be mistaken for an explicit value.
+    """
+    runtime = config.get("generation_runtime")
+    batch_mode = bool(
+        isinstance(runtime, Mapping) and runtime.get("batch_mode") is True
+    )
+    omit_temperature = bool(config.get("omit_temperature", False))
+    temperature = config.get("temperature")
+    max_tokens = config.get("max_tokens")
+    seed = config.get("seed")
+    route = config.get("batch_route") if batch_mode else config.get("model")
+    return {
+        "temperature": {
+            "sent": not omit_temperature and temperature is not None,
+            "value": None if omit_temperature else temperature,
+        },
+        "max_tokens": {"sent": max_tokens is not None, "value": max_tokens},
+        "seed": {"sent": seed is not None, "value": seed},
+        "route": route,
+        "batch_mode": batch_mode,
+    }
+
+
+def corpus_temporal_anchors(datasets: Sequence[Path]) -> list[dict[str, str]]:
+    """Expose corpus-level as-of dates without weakening byte-level hashing."""
+    anchors: list[dict[str, str]] = []
+    for dataset in datasets:
+        try:
+            entries = json.loads(dataset.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            metadata = entry.get("metadata")
+            as_of = metadata.get("as_of") if isinstance(metadata, Mapping) else None
+            entry_id = entry.get("id")
+            if isinstance(as_of, str) and as_of.strip() and entry_id is not None:
+                anchors.append({
+                    "corpus_path": dataset.as_posix(),
+                    "entry_id": str(entry_id),
+                    "as_of": as_of,
+                })
+    return anchors
+
+
 def build_manifest(
     config: Mapping[str, Any],
     dataset_path: str | Path | Sequence[str | Path],
@@ -199,6 +252,7 @@ def build_manifest(
         "corpus_path": corpus_path,
         "corpus_sha256": corpus_sha256,
         "corpora": corpora,
+        "temporal_anchors": corpus_temporal_anchors(datasets),
         "config_sha256": canonical_sha256(safe_config),
         "scorer_schema_version": scorer_schema_version,
         "model": safe_config.get("model"),
@@ -209,6 +263,7 @@ def build_manifest(
         "seed": safe_config.get("seed"),
         "tier": safe_config.get("tier"),
         "generation_runtime": safe_config.get("generation_runtime"),
+        "effective_generation_parameters": effective_generation_parameters(safe_config),
         "provider_parameters": safe_config.get("provider_parameters"),
         "judge": safe_config.get("judge"),
         "config": safe_config,

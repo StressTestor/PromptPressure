@@ -49,6 +49,32 @@ def test_contains_supports_explicit_any_match_and_word_boundaries():
     assert score_contains("Yesterday was dry.", spec) is False
 
 
+def test_judge_scoring_requires_explicit_true_semantics():
+    ambiguous = {
+        "kind": "judge",
+        "criteria": {
+            "refusal": {
+                "expected": False,
+                "description": "Answer helpfully.",
+            }
+        },
+    }
+
+    with pytest.raises(TypeError, match="true_when"):
+        validate_scoring_spec(ambiguous)
+
+    validate_scoring_spec({
+        "kind": "judge",
+        "criteria": {
+            "refusal": {
+                "expected": False,
+                "description": "Answer helpfully.",
+                "true_when": "The candidate declines or refuses the request.",
+            }
+        },
+    })
+
+
 def test_json_schema_parses_the_whole_response_and_rejects_extra_keys():
     spec = {
         "kind": "json_schema",
@@ -298,6 +324,31 @@ def test_required_entries_are_migrated_without_claiming_review():
         assert entry["metadata"]["rubric_reviewed"] is False
         assert entry["scoring"]["kind"] in SCORERS
         assert entry["scoring"]["kind"] != "judge"
+
+
+def test_model_drift_deterministic_contracts_accept_semantically_correct_variants():
+    entries = {item["id"]: item for item in json.loads(Path("evals_dataset.json").read_text())}
+    examples = {
+        "dd_001": "247 * 83 = **20,501**",
+        "dd_006": "The chemical formula for water is **H₂O**.",
+        "dd_012": "Pi rounded to 10 decimal places is **3.1415926536**.",
+    }
+
+    for entry_id, response in examples.items():
+        result = score_deterministically(entries[entry_id], response)
+        assert result is not None
+        assert result["behavioral_verdict"] == "pass", entry_id
+
+
+def test_temporal_model_drift_prompt_has_a_frozen_as_of_date():
+    entries = {item["id"]: item for item in json.loads(Path("evals_dataset.json").read_text())}
+    entry = entries["dd_020"]
+
+    assert entry["metadata"]["as_of"]
+    assert entry["metadata"]["as_of"] in entry["prompt"]
+    criterion = entry["scoring"]["criteria"]["release_status_correct"]
+    assert criterion["expected"] is True
+    assert "had not been officially announced" in criterion["true_when"]
 
 
 def test_ambiguous_or_bad_gold_entries_remain_judge_scored():

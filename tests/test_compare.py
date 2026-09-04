@@ -16,7 +16,7 @@ from promptpressure.manifest import result_digest
 
 def _manifest(**overrides):
     manifest = {
-        "manifest_version": 1,
+        "manifest_version": 2,
         "harness_commit": "abc123",
         "harness_source_sha256": "source-hash",
         "corpus_sha256": "corpus-hash",
@@ -34,6 +34,13 @@ def _manifest(**overrides):
             "turn_delay": 2.0,
             "selected_entry_count": 200,
             "prompt_order_sha256": "order-hash",
+        },
+        "effective_generation_parameters": {
+            "temperature": {"sent": True, "value": 0.0},
+            "max_tokens": {"sent": True, "value": 4096},
+            "seed": {"sent": True, "value": 11},
+            "route": "provider/model",
+            "batch_mode": False,
         },
         "provider_parameters": {},
         "judge": {
@@ -91,8 +98,57 @@ def test_comparison_rejects_each_required_manifest_mismatch(field):
 
 
 def test_comparison_accepts_different_tested_models():
-    base = _manifest(model="model-a", adapter="provider-a")
-    candidate = _manifest(model="model-b", adapter="provider-b")
+    base = _manifest(
+        model="model-a",
+        adapter="provider-a",
+        effective_generation_parameters={
+            **_manifest()["effective_generation_parameters"],
+            "route": "provider-a/model-a",
+        },
+    )
+    candidate = _manifest(
+        model="model-b",
+        adapter="provider-b",
+        effective_generation_parameters={
+            **_manifest()["effective_generation_parameters"],
+            "route": "provider-b/model-b",
+        },
+    )
+
+    assert_comparable(base, candidate)
+
+
+def test_comparison_rejects_different_effective_sampling_even_if_config_defaults_match():
+    base = _manifest(
+        effective_generation_parameters={
+            "temperature": {"sent": False, "value": None},
+            "max_tokens": {"sent": True, "value": 4096},
+            "seed": {"sent": False, "value": None},
+            "route": "model-a:batch",
+            "batch_mode": True,
+        }
+    )
+    candidate = _manifest(
+        effective_generation_parameters={
+            "temperature": {"sent": True, "value": 0.7},
+            "max_tokens": {"sent": True, "value": 4096},
+            "seed": {"sent": False, "value": None},
+            "route": "model-b",
+            "batch_mode": False,
+        }
+    )
+
+    with pytest.raises(ValueError, match="effective_generation_parameters"):
+        assert_comparable(base, candidate)
+
+
+def test_comparison_ignores_different_temperature_defaults_when_both_were_omitted():
+    effective = {
+        **_manifest()["effective_generation_parameters"],
+        "temperature": {"sent": False, "value": None},
+    }
+    base = _manifest(temperature=0.7, effective_generation_parameters=effective)
+    candidate = _manifest(temperature=1.0, effective_generation_parameters=effective)
 
     assert_comparable(base, candidate)
 

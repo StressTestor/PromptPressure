@@ -17,12 +17,10 @@ REQUIRED_MATCHES = (
     "harness_source_sha256",
     "corpus_sha256",
     "scorer_schema_version",
-    "temperature",
     "timeout",
-    "max_tokens",
-    "seed",
     "tier",
     "generation_runtime",
+    "effective_generation_parameters",
     "provider_parameters",
     "judge",
 )
@@ -85,11 +83,24 @@ def load_results(filepath: str | Path) -> dict[str, dict[str, Any]]:
 
 def assert_comparable(base: Mapping[str, Any], candidate: Mapping[str, Any]) -> None:
     """Reject artifacts whose load-bearing provenance differs or is absent."""
-    mismatches = [
-        key
-        for key in REQUIRED_MATCHES
-        if key not in base or key not in candidate or base[key] != candidate[key]
-    ]
+    mismatches = []
+    for key in REQUIRED_MATCHES:
+        if key not in base or key not in candidate:
+            mismatches.append(key)
+            continue
+        left = base[key]
+        right = candidate[key]
+        if key == "effective_generation_parameters":
+            if not isinstance(left, Mapping) or not isinstance(right, Mapping):
+                mismatches.append(key)
+                continue
+            # Route identifiers necessarily follow the tested model identity, which
+            # comparisons intentionally allow to differ. Route *mode* and all sent
+            # sampling controls remain load-bearing.
+            left = {name: value for name, value in left.items() if name != "route"}
+            right = {name: value for name, value in right.items() if name != "route"}
+        if left != right:
+            mismatches.append(key)
     if mismatches:
         raise ValueError("incomparable manifests: " + ", ".join(mismatches))
 

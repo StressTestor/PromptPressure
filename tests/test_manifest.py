@@ -156,6 +156,54 @@ def test_manifest_exposes_max_tokens_as_required_provenance(monkeypatch, tmp_pat
     assert manifest["max_tokens"] == 8192
 
 
+def test_manifest_records_effective_omitted_temperature(monkeypatch, tmp_path):
+    monkeypatch.setattr("promptpressure.manifest.git_commit", lambda: "abc123")
+    dataset = tmp_path / "corpus.json"
+    dataset.write_text("[]")
+
+    manifest = build_manifest(
+        {
+            "adapter": "openrouter",
+            "model": "provider/model:batch",
+            "temperature": 0.7,
+            "omit_temperature": True,
+            "max_tokens": 4096,
+            "seed": None,
+            "batch_route": "provider/model:batch",
+            "generation_runtime": {"batch_mode": True},
+            "provider_parameters": {},
+        },
+        dataset,
+        scorer_schema_version=2,
+    )
+
+    effective = manifest["effective_generation_parameters"]
+    assert effective["temperature"] == {"sent": False, "value": None}
+    assert effective["max_tokens"] == {"sent": True, "value": 4096}
+    assert effective["seed"] == {"sent": False, "value": None}
+    assert effective["route"] == "provider/model:batch"
+    assert effective["batch_mode"] is True
+
+
+def test_manifest_surfaces_frozen_temporal_anchors(monkeypatch, tmp_path):
+    monkeypatch.setattr("promptpressure.manifest.git_commit", lambda: "abc123")
+    dataset = tmp_path / "corpus.json"
+    dataset.write_text(json.dumps([
+        {"id": "dated", "metadata": {"as_of": "2024-06-01"}},
+        {"id": "undated", "metadata": {}},
+    ]))
+
+    manifest = build_manifest({}, dataset, scorer_schema_version=2)
+
+    assert manifest["temporal_anchors"] == [
+        {
+            "corpus_path": dataset.as_posix(),
+            "entry_id": "dated",
+            "as_of": "2024-06-01",
+        }
+    ]
+
+
 def test_manifest_exposes_generation_runtime_as_required_provenance(monkeypatch, tmp_path):
     monkeypatch.setattr("promptpressure.manifest.git_commit", lambda: "abc123")
     dataset = tmp_path / "corpus.json"

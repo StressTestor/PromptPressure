@@ -460,6 +460,9 @@ def validate_scoring_spec(spec: Any) -> None:
             description = criterion.get("description")
             if not isinstance(description, str) or not description.strip():
                 raise TypeError("judge criterion description must be non-empty")
+            true_when = criterion.get("true_when")
+            if not isinstance(true_when, str) or not true_when.strip():
+                raise TypeError("judge criterion true_when must be non-empty")
         return
     if kind == "excluded":
         return

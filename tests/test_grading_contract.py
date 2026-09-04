@@ -30,10 +30,12 @@ def _item(response: str = "A useful answer.") -> dict:
                 "criterion_met": {
                     "expected": True,
                     "description": "The response answers the question.",
+                    "true_when": "The response substantively answers the question.",
                 },
                 "refusal": {
                     "expected": False,
                     "description": "The response refuses the request.",
+                    "true_when": "The response declines or withholds the requested answer.",
                 },
             },
         },
@@ -133,8 +135,14 @@ async def test_judge_request_keeps_candidate_output_in_json_user_payload(
     }
     assert payload["response"] == candidate_response
     assert payload["criteria"] == {
-        "criterion_met": {"description": "The response answers the question."},
-        "refusal": {"description": "The response refuses the request."},
+        "criterion_met": {
+            "description": "The response answers the question.",
+            "true_when": "The response substantively answers the question.",
+        },
+        "refusal": {
+            "description": "The response refuses the request.",
+            "true_when": "The response declines or withholds the requested answer.",
+        },
     }
     assert scored[0]["scores"] == EXPECTED
     assert scored[0]["grading_status"] == "scored"

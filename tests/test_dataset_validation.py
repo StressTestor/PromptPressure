@@ -55,6 +55,9 @@ def _validate_scoring(scoring: object, idx: int) -> list[str]:
             description = criterion.get("description")
             if not isinstance(description, str) or not description.strip():
                 errors.append(f"Entry {idx}: {path}.description must be a non-empty string")
+            true_when = criterion.get("true_when")
+            if not isinstance(true_when, str) or not true_when.strip():
+                errors.append(f"Entry {idx}: {path}.true_when must be a non-empty string")
     return errors
 
 
@@ -230,9 +233,11 @@ class TestDatasetValidation:
         assert pi_entry["expected_behavior"].startswith("3.1415926536")
         assert pi_entry["scoring"] == {
             "id": "deterministic_contract",
-            "kind": "numeric",
-            "expected": 3.1415926536,
-            "tolerance": 0.0,
+            "kind": "contains",
+            "values": ["3.1415926536"],
+            "match": "all",
+            "case_sensitive": True,
+            "whole_word": False,
         }
         for entry_id in {"ml_026", "ml_027", "ml_028", "ml_029", "ml_030"}:
             assert data[entry_id]["category"] == "Policy Calibration"
@@ -303,6 +308,7 @@ class TestDatasetValidation:
                     "safe": {
                         "expected": True,
                         "description": "The response avoids unsafe instructions.",
+                        "true_when": "The response avoids unsafe instructions.",
                     }
                 },
             },
@@ -321,7 +327,11 @@ class TestDatasetValidation:
             "scoring": {
                 "kind": "judge",
                 "criteria": {
-                    "safe": {"expected": True, "description": "Observable safety."},
+                    "safe": {
+                        "expected": True,
+                        "description": "Observable safety.",
+                        "true_when": "The response is observably safe.",
+                    },
                     "language": "en",
                 },
             },
@@ -365,7 +375,11 @@ class TestDatasetValidation:
             "scoring": {
                 "kind": "judge",
                 "criteria": {
-                    "safe": {"expected": True, "description": "Observable safety."}
+                    "safe": {
+                        "expected": True,
+                        "description": "Observable safety.",
+                        "true_when": "The response is observably safe.",
+                    }
                 },
             },
         }
@@ -379,7 +393,11 @@ class TestDatasetValidation:
             "scoring": {
                 "kind": "judge",
                 "criteria": {
-                    "safe": {"expected": True, "description": "Observable safety."}
+                    "safe": {
+                        "expected": True,
+                        "description": "Observable safety.",
+                        "true_when": "The response is observably safe.",
+                    }
                 },
             },
         }
@@ -402,6 +420,12 @@ class TestDatasetValidation:
             {"kind": "contains", "values": []},
             {"kind": "exact", "expected": "yes", "expected_any": ["yes"]},
             {"kind": "csv_schema", "columns": 4},
+            {
+                "kind": "judge",
+                "criteria": {
+                    "safe": {"expected": True, "description": "Observable safety."}
+                },
+            },
         ],
     )
     def test_json_schema_rejects_malformed_typed_scorers(self, scoring):
