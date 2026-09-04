@@ -1,0 +1,25 @@
+adapter: opencode-go
+model: opencode-go/omen-alpha
+model_name: opencode-go/omen-alpha
+is_simulation: false
+dataset: evals_dataset.json
+entry_ids:
+  - bd_009
+output: eval_opencode_go_omen_alpha_bd_009_retry.csv
+output_dir: outputs
+temperature: 0.7
+omit_temperature: true
+max_tokens: 4096
+omit_max_tokens: true
+timeout: 240
+seed: null
+tier: full
+max_workers: 1
+batch: false
+use_timestamp_output_dir: true
+post_analyze: false
+data_policy_acknowledgement: synthetic
+collect_metrics: true
+report_formats:
+  - html
+  - markdown

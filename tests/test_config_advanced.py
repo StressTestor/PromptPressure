@@ -100,6 +100,26 @@ class TestConfigAdvanced:
 
         assert settings.usage_log == str(usage_log)
 
+    def test_entry_ids_are_normalized_and_must_be_unique(self):
+        settings = Settings(
+            adapter="mock",
+            model_name="mock-model",
+            dataset="evals_dataset.json",
+            output="results.csv",
+            entry_ids=[" bd_009 "],
+        )
+
+        assert settings.entry_ids == ["bd_009"]
+
+        with pytest.raises(ValidationError, match="cannot contain duplicates"):
+            Settings(
+                adapter="mock",
+                model_name="mock-model",
+                dataset="evals_dataset.json",
+                output="results.csv",
+                entry_ids=["bd_009", "bd_009"],
+            )
+
     def test_contributor_route_requires_explicit_data_policy_acknowledgement(self):
         with pytest.raises(ValidationError, match="public or synthetic data acknowledgement"):
             Settings(

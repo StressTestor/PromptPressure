@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import shutil
 import tempfile
 from typing import Optional
@@ -20,6 +21,7 @@ from typing import Optional
 
 _MODEL_PREFIX = "opencode-go/"
 _MAX_SESSION_CACHE = 2048
+_PROCESS_CLEANUP_TIMEOUT = 5.0
 _session_cache: dict[str, str] = {}
 _workdir: Optional[str] = None
 _subprocess_lock = asyncio.Lock()
@@ -136,6 +138,7 @@ async def _run_cli(command: list[str], timeout: int) -> bytes:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=_get_workdir(),
+            start_new_session=True,
         )
 
         try:
@@ -143,9 +146,11 @@ async def _run_cli(command: list[str], timeout: int) -> bytes:
                 process.communicate(), timeout=timeout
             )
         except asyncio.TimeoutError:
-            process.kill()
-            await process.communicate()
+            await _kill_process_group(process)
             raise TimeoutError(f"OpenCode Go timed out after {timeout}s")
+        except asyncio.CancelledError:
+            await _kill_process_group(process)
+            raise
 
         if process.returncode != 0:
             stderr_text = stderr.decode().strip() if stderr else ""
@@ -155,6 +160,30 @@ async def _run_cli(command: list[str], timeout: int) -> bytes:
                 f"OpenCode Go exited {process.returncode}: {detail[:500]}"
             )
         return stdout
+
+
+async def _kill_process_group(process) -> None:
+    """Kill the CLI and descendants without waiting forever on inherited pipes."""
+    pid = getattr(process, "pid", None)
+    try:
+        if isinstance(pid, int) and pid > 0:
+            os.killpg(pid, signal.SIGKILL)
+        else:
+            process.kill()
+    except (ProcessLookupError, PermissionError):
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+
+    try:
+        await asyncio.wait_for(
+            process.communicate(), timeout=_PROCESS_CLEANUP_TIMEOUT
+        )
+    except (asyncio.TimeoutError, ProcessLookupError):
+        # The process group has already been killed. A descendant that retained
+        # a pipe must not turn timeout cleanup into another unbounded wait.
+        pass
 
 
 async def generate_response(

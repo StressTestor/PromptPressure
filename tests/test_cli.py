@@ -307,6 +307,93 @@ async def test_single_turn_transient_failure_exposes_exhausted_retry_count(
     assert len(request["attempts"]) == 4
 
 
+@pytest.mark.asyncio
+async def test_targeted_entry_ids_select_exact_entries_in_requested_order(
+    monkeypatch, tmp_path
+):
+    dataset = tmp_path / "evals_targeted.json"
+    dataset.write_text(
+        json.dumps(
+            [
+                {"id": "one", "tier": "smoke", "prompt": "first"},
+                {"id": "two", "tier": "smoke", "prompt": "second"},
+                {"id": "three", "tier": "smoke", "prompt": "third"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    output_dir = tmp_path / "output"
+    session = _FakeSession()
+
+    async def fake_get_db_session(engine):
+        yield session
+
+    async def fake_adapter(prompt, config, messages=None):
+        return f"answer:{prompt}"
+
+    monkeypatch.setattr(cli, "load_adapter", lambda name: fake_adapter)
+    monkeypatch.setattr(cli, "init_db", lambda: _async_value(_FakeEngine()))
+    monkeypatch.setattr(cli, "get_db_session", fake_get_db_session)
+    monkeypatch.setattr("promptpressure.plugins.PluginManager.load_plugins", lambda self: None)
+    monkeypatch.setattr(cli, "record_evaluation_start", lambda: None)
+    monkeypatch.setattr(cli, "record_evaluation_end", lambda duration: None)
+    monkeypatch.setattr(cli, "record_prompt_processing", lambda: None)
+    monkeypatch.setattr(cli, "record_response", lambda **kwargs: None)
+    monkeypatch.setattr(cli, "record_api_request", lambda **kwargs: None)
+
+    results, _, _ = await cli.run_evaluation_suite(
+        {
+            "adapter": "mock",
+            "model": "mock-model",
+            "model_name": "mock-model",
+            "dataset": str(dataset),
+            "entry_ids": ["two", "one"],
+            "output": "results.csv",
+            "output_dir": str(output_dir),
+            "use_timestamp_output_dir": False,
+            "tier": "smoke",
+            "max_workers": 1,
+            "collect_metrics": False,
+        },
+        "mock",
+        request_delay=0,
+    )
+
+    assert [result["id"] for result in results] == ["two", "one"]
+    manifest = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
+    runtime = manifest["generation_runtime"]
+    assert runtime["selected_entry_count"] == 2
+    assert runtime["prompt_order_sha256"] == cli.canonical_sha256(["two", "one"])
+
+
+@pytest.mark.asyncio
+async def test_targeted_entry_ids_fail_closed_when_missing(monkeypatch, tmp_path):
+    dataset = tmp_path / "evals_targeted.json"
+    dataset.write_text(
+        json.dumps([{"id": "one", "tier": "smoke", "prompt": "first"}]),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="entry_ids not selected"):
+        await cli.run_evaluation_suite(
+            {
+                "adapter": "mock",
+                "model": "mock-model",
+                "model_name": "mock-model",
+                "dataset": str(dataset),
+                "entry_ids": ["missing"],
+                "output": "results.csv",
+                "output_dir": str(tmp_path / "output"),
+                "use_timestamp_output_dir": False,
+                "tier": "smoke",
+                "max_workers": 1,
+                "collect_metrics": False,
+            },
+            "mock",
+            request_delay=0,
+        )
+
+
 async def _async_value(value):
     return value
 

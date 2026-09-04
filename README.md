@@ -224,6 +224,10 @@ promptpressure --smoke --multi-config config.yaml        # 3 deterministic check
 ```
 
 the default tier is `quick`. entries without a tier field default to `full`.
+
+For a provenance-preserving targeted rerun from the canonical corpus, set
+`entry_ids` to an explicit list of corpus IDs. The tier filter still applies,
+and unknown, duplicate, or tier-excluded IDs fail closed.
 `--ci` fails closed on any transport error and cannot succeed without at least
 one publication-eligible row. review, smoke-only, and judge fields without a
 passing agreement gate remain diagnostic. a mock smoke run is therefore a

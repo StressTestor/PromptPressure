@@ -114,6 +114,34 @@ async def test_concurrent_calls_are_serialized_for_shared_opencode_storage(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_timeout_kills_process_group_and_bounds_pipe_cleanup(tmp_path):
+    from promptpressure.adapters import opencode_go_adapter
+
+    class HungProcess:
+        pid = 4242
+        returncode = None
+
+        async def communicate(self):
+            await asyncio.Future()
+
+    process = HungProcess()
+    with patch("shutil.which", return_value="/usr/bin/opencode"), patch(
+        "asyncio.create_subprocess_exec", return_value=process
+    ) as mock_exec, patch.object(
+        opencode_go_adapter, "_get_workdir", return_value=str(tmp_path)
+    ), patch.object(
+        opencode_go_adapter, "_PROCESS_CLEANUP_TIMEOUT", 0.01
+    ), patch.object(opencode_go_adapter.os, "killpg") as killpg:
+        with pytest.raises(TimeoutError, match="timed out after 0.01s"):
+            await opencode_go_adapter.generate_response(
+                "test", GO_MODEL, config={"timeout": 0.01}
+            )
+
+    assert mock_exec.call_args.kwargs["start_new_session"] is True
+    killpg.assert_called_once_with(4242, opencode_go_adapter.signal.SIGKILL)
+
+
+@pytest.mark.asyncio
 async def test_model_is_required():
     from promptpressure.adapters.opencode_go_adapter import generate_response
 

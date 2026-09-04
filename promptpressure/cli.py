@@ -328,6 +328,33 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     original_count = len(prompts)
     prompts, skipped = filter_by_tier(prompts, tier, warn_invalid=True)
     print(f"Tier '{tier}': {len(prompts)}/{original_count} sequences selected")
+
+    requested_entry_ids = config.get("entry_ids") or []
+    if requested_entry_ids:
+        entries_by_id = {}
+        duplicate_ids = set()
+        for entry in prompts:
+            entry_id = str(entry.get("id"))
+            if entry_id in entries_by_id:
+                duplicate_ids.add(entry_id)
+            entries_by_id[entry_id] = entry
+        if duplicate_ids:
+            raise ValueError(
+                "targeted evaluation requires unique corpus IDs; duplicates: "
+                + ", ".join(sorted(duplicate_ids))
+            )
+        missing_ids = [
+            entry_id for entry_id in requested_entry_ids
+            if entry_id not in entries_by_id
+        ]
+        if missing_ids:
+            raise ValueError(
+                f"entry_ids not selected by tier '{tier}': "
+                + ", ".join(missing_ids)
+            )
+        prompts = [entries_by_id[entry_id] for entry_id in requested_entry_ids]
+        print("Targeted entry selection: " + ", ".join(requested_entry_ids))
+
     if not prompts:
         print(f"ERROR: Tier '{tier}' matched 0 entries. Nothing to evaluate.")
         import sys

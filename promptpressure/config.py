@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     batch_poll_retries: int = Field(4, ge=0, le=10, description="Transient status-poll retries after batch acceptance")
     batch_timeout: int = Field(86400, ge=60, le=604800, description="Maximum seconds to wait for a provider batch")
     eval_set_ids: List[str] = Field(default_factory=list, description="Evaluation datasets selected by the launcher")
+    entry_ids: List[str] = Field(
+        default_factory=list,
+        description="Optional exact corpus entry IDs for a targeted evaluation run",
+    )
     usage_log: Optional[str] = Field(None, description="Optional adapter usage JSONL output path")
 
     # Metrics settings
@@ -157,6 +161,17 @@ class Settings(BaseSettings):
         if path.name != value or path.suffix.lower() != ".csv":
             raise ValueError("output must be a relative .csv filename without directories")
         return value
+
+    @field_validator("entry_ids")
+    @classmethod
+    def validate_entry_ids(cls, values: List[str]) -> List[str]:
+        """Require a unique, explicit target list when entry filtering is used."""
+        normalized = [value.strip() for value in values]
+        if any(not value for value in normalized):
+            raise ValueError("entry_ids cannot contain blank values")
+        if len(normalized) != len(set(normalized)):
+            raise ValueError("entry_ids cannot contain duplicates")
+        return normalized
 
     @model_validator(mode='after')
     def validate_config(self) -> 'Settings':
