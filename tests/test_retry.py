@@ -109,6 +109,14 @@ class TestClassifyError:
     def test_empty_response_is_infra(self):
         assert _classify_error(Exception("empty response from server")) == "infra"
 
+    def test_upstream_content_filter_is_infra_not_model(self):
+        error = Exception(
+            "This content was flagged for possible cybersecurity risk. "
+            "Join the Trusted Access for Cyber program."
+        )
+        assert _classify_error(error) == "infra"
+        assert _is_retryable(error) is False
+
     @pytest.mark.parametrize("message", [
         "disk I/O error",
         "SQLiteError: database or disk is full",

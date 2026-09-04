@@ -56,6 +56,7 @@ def classify_error(error):
         "disk i/o error", "database or disk is full",
         "failed to execute statement",
         "filesystem.open", "operation not permitted", "permission denied",
+        "content was flagged", "trusted access for cyber",
     )):
         return "infra"
     return "model"
