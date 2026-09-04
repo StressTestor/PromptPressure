@@ -228,6 +228,11 @@ the default tier is `quick`. entries without a tier field default to `full`.
 For a provenance-preserving targeted rerun from the canonical corpus, set
 `entry_ids` to an explicit list of corpus IDs. The tier filter still applies,
 and unknown, duplicate, or tier-excluded IDs fail closed.
+
+If a full run has transport failures, rerun those exact IDs and construct a
+derived bundle with `pprepair BASE.json RETRY.json`. The repair command rejects
+model, corpus, route-control, and input-identity changes; it never replaces a
+successful base row, and every derived row retains both source digests.
 `--ci` fails closed on any transport error and cannot succeed without at least
 one publication-eligible row. review, smoke-only, and judge fields without a
 passing agreement gate remain diagnostic. a mock smoke run is therefore a
