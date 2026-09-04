@@ -350,3 +350,7 @@ def main() -> None:
         args.output_root,
     )
     print(f"Repaired bundle written to {output_dir}")
+
+
+if __name__ == "__main__":
+    main()
