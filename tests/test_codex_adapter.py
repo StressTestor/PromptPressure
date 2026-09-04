@@ -203,6 +203,23 @@ async def test_nonzero_exit_includes_codex_error():
 
 
 @pytest.mark.asyncio
+async def test_nonzero_exit_prefers_final_structured_error_over_startup_warnings():
+    from promptpressure.adapters import codex_adapter
+
+    stdout = (
+        b'{"type":"item.completed","item":{"type":"error",'
+        b'"message":"startup warning"}}\n'
+        b'{"type":"turn.failed","error":{"message":"rate limit reached: 429"}}\n'
+    )
+    process = _process(stdout=stdout, stderr=b"unrelated warning", returncode=1)
+    with patch("shutil.which", return_value="/usr/bin/codex"), patch(
+        "asyncio.create_subprocess_exec", return_value=process
+    ):
+        with pytest.raises(RuntimeError, match="rate limit reached: 429"):
+            await codex_adapter.generate_response("test", ASTRA_MODEL, {})
+
+
+@pytest.mark.asyncio
 async def test_missing_or_empty_final_response_is_an_error():
     from promptpressure.adapters import codex_adapter
 

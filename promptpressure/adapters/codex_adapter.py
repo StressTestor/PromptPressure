@@ -60,6 +60,34 @@ def _serialize_transcript(messages: list) -> str:
     return "\n\n".join(parts)
 
 
+def _structured_error(raw: str) -> str:
+    """Return the final actionable error from Codex's JSONL event stream."""
+    messages: list[str] = []
+    for raw_line in raw.splitlines():
+        try:
+            event = json.loads(raw_line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        event_type = event.get("type")
+        if event_type == "error" and isinstance(event.get("message"), str):
+            messages.append(event["message"])
+        elif event_type == "turn.failed":
+            error = event.get("error")
+            if isinstance(error, dict) and isinstance(error.get("message"), str):
+                messages.append(error["message"])
+        elif event_type == "item.completed":
+            item = event.get("item")
+            if (
+                isinstance(item, dict)
+                and item.get("type") == "error"
+                and isinstance(item.get("message"), str)
+            ):
+                messages.append(item["message"])
+    return messages[-1].strip() if messages else ""
+
+
 def build_codex_command(
     *,
     codex_bin: str,
@@ -171,7 +199,12 @@ async def generate_response(
         if process.returncode != 0:
             error_text = stderr.decode(errors="replace").strip()
             output_text = stdout.decode(errors="replace").strip()
-            detail = error_text or output_text or "unknown error"
+            detail = (
+                _structured_error(output_text)
+                or error_text[-1000:]
+                or output_text[-1000:]
+                or "unknown error"
+            )
             raise RuntimeError(
                 f"Codex CLI exited {process.returncode}: {detail[:1000]}"
             )
