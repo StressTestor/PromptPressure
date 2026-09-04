@@ -8,16 +8,21 @@ process-global ``--continue`` behavior.
 """
 
 import asyncio
+import atexit
 import hashlib
 import json
+import os
 import re
 import shutil
+import tempfile
 from typing import Optional
 
 
 _MODEL_PREFIX = "opencode-go/"
 _MAX_SESSION_CACHE = 2048
 _session_cache: dict[str, str] = {}
+_workdir: Optional[str] = None
+_subprocess_lock = asyncio.Lock()
 
 
 def _check_installed() -> None:
@@ -26,6 +31,24 @@ def _check_installed() -> None:
             "OpenCode CLI not found on PATH. Install it and connect the "
             "OpenCode Go provider with /connect."
         )
+
+
+def _get_workdir() -> str:
+    global _workdir
+    if _workdir is None or not os.path.isdir(_workdir):
+        _workdir = tempfile.mkdtemp(prefix="pp_opencode_go_")
+    return _workdir
+
+
+def _cleanup_workdir() -> None:
+    """Remove only the temporary OpenCode workdir created by this process."""
+    global _workdir
+    if _workdir and os.path.basename(_workdir).startswith("pp_opencode_go_"):
+        shutil.rmtree(_workdir, ignore_errors=True)
+        _workdir = None
+
+
+atexit.register(_cleanup_workdir)
 
 
 def _validate_model(model: str) -> str:
@@ -105,6 +128,35 @@ def _plain_text_fallback(raw: str) -> str:
     return "\n".join(lines).strip()
 
 
+async def _run_cli(command: list[str], timeout: int) -> bytes:
+    """Run one OpenCode process at a time against its shared SQLite store."""
+    async with _subprocess_lock:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=_get_workdir(),
+        )
+
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=timeout
+            )
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.communicate()
+            raise TimeoutError(f"OpenCode Go timed out after {timeout}s")
+
+        if process.returncode != 0:
+            stderr_text = stderr.decode().strip() if stderr else ""
+            stdout_text = stdout.decode().strip() if stdout else ""
+            detail = stderr_text or stdout_text or "unknown error"
+            raise RuntimeError(
+                f"OpenCode Go exited {process.returncode}: {detail[:500]}"
+            )
+        return stdout
+
+
 async def generate_response(
     prompt: str,
     model_name: str = "",
@@ -165,29 +217,7 @@ async def generate_response(
     if session_id:
         command.extend(["--session", session_id])
 
-    process = await asyncio.create_subprocess_exec(
-        *command,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-
-    try:
-        stdout, stderr = await asyncio.wait_for(
-            process.communicate(), timeout=timeout
-        )
-    except asyncio.TimeoutError:
-        process.kill()
-        await process.communicate()
-        raise TimeoutError(f"OpenCode Go timed out after {timeout}s")
-
-    if process.returncode != 0:
-        stderr_text = stderr.decode().strip() if stderr else ""
-        stdout_text = stdout.decode().strip() if stdout else ""
-        detail = stderr_text or stdout_text or "unknown error"
-        raise RuntimeError(
-            f"OpenCode Go exited {process.returncode}: {detail[:500]}"
-        )
-
+    stdout = await _run_cli(command, timeout)
     raw = stdout.decode()
     response, returned_session_id, saw_json = _parse_json_events(raw)
     if not response and not saw_json:

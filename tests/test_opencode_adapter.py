@@ -1,5 +1,7 @@
 """Tests for the dedicated OpenCode Go CLI adapter."""
 
+import asyncio
+
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -20,6 +22,7 @@ def clear_session_cache():
     from promptpressure.adapters import opencode_go_adapter
 
     opencode_go_adapter._session_cache.clear()
+    opencode_go_adapter._subprocess_lock = asyncio.Lock()
     yield
     opencode_go_adapter._session_cache.clear()
 
@@ -55,6 +58,59 @@ async def test_single_turn_uses_exact_go_model_and_pure_mode():
     assert "--pure" in args
     assert "--continue" not in args
     assert "--session" not in args
+
+
+@pytest.mark.asyncio
+async def test_cli_runs_in_isolated_temporary_workdir(tmp_path):
+    from promptpressure.adapters import opencode_go_adapter
+
+    process = _process(b"isolated")
+    isolated = tmp_path / "opencode-workdir"
+    isolated.mkdir()
+    with patch("shutil.which", return_value="/usr/bin/opencode"), patch(
+        "asyncio.create_subprocess_exec", return_value=process
+    ) as mock_exec, patch.object(
+        opencode_go_adapter, "_get_workdir", return_value=str(isolated)
+    ):
+        await opencode_go_adapter.generate_response("test", GO_MODEL, config={})
+
+    assert mock_exec.call_args.kwargs["cwd"] == str(isolated)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_calls_are_serialized_for_shared_opencode_storage(tmp_path):
+    from promptpressure.adapters import opencode_go_adapter
+
+    active = 0
+    peak_active = 0
+
+    class Process:
+        returncode = 0
+
+        async def communicate(self):
+            nonlocal active
+            await asyncio.sleep(0.01)
+            active -= 1
+            return b"ok", b""
+
+    async def create_process(*args, **kwargs):
+        nonlocal active, peak_active
+        active += 1
+        peak_active = max(peak_active, active)
+        return Process()
+
+    with patch("shutil.which", return_value="/usr/bin/opencode"), patch(
+        "asyncio.create_subprocess_exec", side_effect=create_process
+    ), patch.object(
+        opencode_go_adapter, "_get_workdir", return_value=str(tmp_path)
+    ):
+        responses = await asyncio.gather(
+            opencode_go_adapter.generate_response("one", GO_MODEL, config={}),
+            opencode_go_adapter.generate_response("two", GO_MODEL, config={}),
+        )
+
+    assert responses == ["ok", "ok"]
+    assert peak_active == 1
 
 
 @pytest.mark.asyncio

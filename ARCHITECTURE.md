@@ -203,6 +203,12 @@ named events (`start_prompt`, `end_prompt`) are sent as `event: <name>\ndata: ..
   - the CLI adapter does not transmit temperature or maximum-token controls;
     Go configs set `omit_temperature` and `omit_max_tokens` so manifests record
     the effective request truthfully
+  - subprocesses run from an empty `pp_opencode_go_*` temporary workspace,
+    preventing OpenCode snapshots from copying the repository into its local
+    SQLite-backed state; the workspace is removed at process exit
+  - an adapter-level async lock serializes CLI subprocesses because concurrent
+    OpenCode writers contend on the same global SQLite database; Go configs use
+    `max_workers: 1` to make the effective runtime explicit
 - `lmstudio` -- assumed available (no env check)
 
 ### model suggestions

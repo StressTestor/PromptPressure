@@ -109,6 +109,16 @@ class TestClassifyError:
     def test_empty_response_is_infra(self):
         assert _classify_error(Exception("empty response from server")) == "infra"
 
+    @pytest.mark.parametrize("message", [
+        "disk I/O error",
+        "SQLiteError: database or disk is full",
+        "Failed to execute statement",
+    ])
+    def test_local_storage_failures_are_infra_not_model(self, message):
+        error = Exception(message)
+        assert _classify_error(error) == "infra"
+        assert _is_retryable(error) is False
+
     def test_400_is_model(self):
         assert _classify_error(Exception("400 Bad Request")) == "model"
 

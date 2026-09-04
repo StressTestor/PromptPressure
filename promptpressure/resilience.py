@@ -53,6 +53,8 @@ def classify_error(error):
     if any(x in err_str for x in (
         "timeout", "timed out", "connection", "empty response",
         "402", "payment required", "billing", "credits",
+        "disk i/o error", "database or disk is full",
+        "failed to execute statement",
     )):
         return "infra"
     return "model"

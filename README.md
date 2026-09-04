@@ -370,6 +370,9 @@ of silently routing them through a different OpenCode provider. multi-turn runs
 resume explicit, evaluation-scoped session ids and never use global
 `--continue` state. the CLI route does not expose temperature or maximum-token
 controls, so Go configs mark both as unsent in the run manifest.
+OpenCode runs from an isolated temporary workspace so its automatic snapshots
+do not copy the evaluation repository or contaminate prompts with project state.
+Calls are serialized because OpenCode CLI processes share one SQLite store.
 
 ```bash
 promptpressure --multi-config configs/config_opencode_go.yaml
