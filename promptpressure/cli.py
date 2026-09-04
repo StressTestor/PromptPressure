@@ -104,6 +104,20 @@ def _aggregate_attempt_usage(attempts):
     return totals
 
 
+def _runtime_provider_parameters(config, adapter, dynamic_parameters=None):
+    """Return non-secret provider knobs that materially affect generation."""
+    parameters = {}
+    if adapter == "codex":
+        parameters["reasoning_effort"] = str(
+            config.get("codex_reasoning_effort")
+            or config.get("reasoning_effort")
+            or "low"
+        )
+    if dynamic_parameters:
+        parameters.update(dynamic_parameters)
+    return parameters
+
+
 def build_ci_summary(results):
     selected = summarize_results(results)
     publishable = summarize_publication_results(results)
@@ -431,6 +445,11 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         or config.get("model")
         or config.get("model_name")
         or requested_adapter_name
+    )
+    resolved_provider_parameters = _runtime_provider_parameters(
+        config,
+        adapter_name,
+        resolved_provider_parameters,
     )
     manifest_config = resolved_manifest_config(
         config,

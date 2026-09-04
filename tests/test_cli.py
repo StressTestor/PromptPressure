@@ -34,6 +34,21 @@ class _FakeSession:
         return None
 
 
+def test_codex_runtime_provider_parameters_record_reasoning_effort():
+    assert cli._runtime_provider_parameters(
+        {"codex_reasoning_effort": "high"},
+        "codex",
+    ) == {"reasoning_effort": "high"}
+
+
+def test_runtime_provider_parameters_preserve_dynamic_overrides():
+    assert cli._runtime_provider_parameters(
+        {"codex_reasoning_effort": "medium"},
+        "codex",
+        {"reasoning_effort": "xhigh", "custom_knob": 2},
+    ) == {"reasoning_effort": "xhigh", "custom_knob": 2}
+
+
 @pytest.mark.asyncio
 async def test_multi_turn_failure_records_outputs_attempts_retries_and_cost(
     monkeypatch, tmp_path
