@@ -46,6 +46,7 @@ PromptPressure/
 │   ├── database.py           # SQLAlchemy ORM models + init_db / get_db_session
 │   ├── batch.py              # batching / concurrency helpers
 │   ├── grading.py            # deterministic dispatch + fail-closed LLM judge
+│   ├── codex_judge.py        # immutable derived judging via local Codex CLI
 │   ├── scorers.py            # typed deterministic output-contract scorers
 │   ├── verdicts.py           # explicit transport, grading, and behavioral result semantics
 │   ├── manifest.py           # immutable run provenance and source/corpus hashing
@@ -250,6 +251,16 @@ post-analysis requires a pinned `JudgeConfig` using Groq or OpenRouter, a
 credential available before candidate generation starts, and a model distinct
 from the evaluated model. multi-config runs require identical judge models,
 settings, and endpoints.
+
+`promptpressure.codex_judge` is a separate derived-artifact path for completed
+runs whose immutable source manifest has no judge. it validates the source
+manifest and every row digest, sends JSON candidate data over stdin while the
+judge policy remains in a separate instruction file, disables tools, and runs
+in a read-only ephemeral Codex CLI session. it uses two unseeded independent
+repeats because the CLI does not expose a seed; exact cell disagreement fails
+closed. its exclusive output directory records source file hashes, source and
+derived row hashes, scorer schema, CLI/model configuration, timestamps, token
+usage, and each invocation. it never rewrites the source run.
 
 ### run provenance and comparison
 
@@ -514,6 +525,7 @@ runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
 |---------|---------|------------|
 | Groq | LLM inference | `GROQ_API_KEY` |
 | OpenRouter | real-time inference and asynchronous Batch API routing | `OPENROUTER_API_KEY` |
+| Codex CLI | local subscription-backed derived judging of completed bundles | locally authenticated `codex` CLI |
 | OpenAI | LLM inference | `OPENAI_API_KEY` |
 | Anthropic (Claude Code) | Claude via CLI subprocess | `ANTHROPIC_API_KEY` |
 | OpenCode | LLM via CLI | none (CLI must be in PATH) |
@@ -581,4 +593,4 @@ swift run PromptPressureChecks
 
 ---
 
-*last updated: 2026-09-02 -- integrated evaluation safeguards and reproducible OpenRouter configs for Muse Spark 1.3 Contributor and Gemini 3.8 Flash batch*
+*last updated: 2026-09-03 -- added provenance-bound, fail-closed derived judging through the local Codex CLI*

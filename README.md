@@ -436,6 +436,28 @@ judge:
 
 the judge model cannot match the evaluated model. there is no implicit fallback judge.
 
+completed bundles whose original manifest has no judge can be scored through a
+locally authenticated Codex CLI without rewriting the source run:
+
+```bash
+python -m promptpressure.codex_judge \
+  --source model-a=outputs/model-a/eval.json \
+  --source model-b=outputs/model-b/eval.json \
+  --output-dir outputs/codex-derived-judge \
+  --model gpt-5.6-luna \
+  --reasoning-effort low
+```
+
+this derived route validates every source manifest and row digest, runs exactly
+two independent ephemeral judge sessions per chunk, and marks any repeat
+disagreement indeterminate. the policy is supplied as a separate Codex
+instruction file; JSON-encoded candidate material travels only over stdin, all
+tools are disabled, and the sandbox is read-only. the new manifest binds source
+file and row hashes, the scorer schema, Codex CLI/model settings, invocation
+timestamps and token usage, and derived result hashes. Codex subscription usage
+does not expose a per-call dollar cost, so `cost_usd` is recorded as `null` rather
+than estimated.
+
 ---
 
 ## CI mode
