@@ -110,6 +110,30 @@ def test_default_max_tokens_matches_runtime_contract(base_config):
     assert Settings(**base_config).max_tokens == 4096
 
 
+def test_empty_response_retry_completion_allowance_is_typed_and_retained(base_config):
+    settings = Settings(
+        **base_config,
+        max_tokens=100,
+        empty_response_retry_token_multiplier=1.5,
+        empty_response_retry_max_tokens=180,
+    )
+
+    assert settings.empty_response_retry_token_multiplier == 1.5
+    assert settings.empty_response_retry_max_tokens == 180
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"empty_response_retry_token_multiplier": 1.0},
+        {"max_tokens": 100, "empty_response_retry_max_tokens": 100},
+    ],
+)
+def test_empty_response_retry_completion_allowance_must_increase(base_config, overrides):
+    with pytest.raises(ValidationError):
+        Settings(**base_config, **overrides)
+
+
 def test_judge_is_separate_from_evaluated_model(base_config):
     settings = Settings(
         **base_config,

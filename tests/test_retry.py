@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 from promptpressure.resilience import is_retryable as _is_retryable, classify_error as _classify_error, retry_with_backoff as _retry_with_backoff
+from promptpressure import resilience
 
 
 # ---------------------------------------------------------------------------
@@ -11,6 +12,23 @@ from promptpressure.resilience import is_retryable as _is_retryable, classify_er
 # ---------------------------------------------------------------------------
 
 class TestIsRetryable:
+    @pytest.mark.parametrize("finish_reason", ["stop", "length"])
+    def test_known_empty_completion_reasons_are_retryable(self, finish_reason):
+        error = resilience.EmptyAssistantContentError(
+            model_name="candidate/model",
+            finish_reason=finish_reason,
+        )
+
+        assert _is_retryable(error) is True
+
+    def test_unknown_empty_completion_reason_is_not_retryable(self):
+        error = resilience.EmptyAssistantContentError(
+            model_name="candidate/model",
+            finish_reason="unknown",
+        )
+
+        assert _is_retryable(error) is False
+
     def test_429_is_retryable(self):
         assert _is_retryable(Exception("Client error '429 Too Many Requests'")) is True
 
@@ -31,6 +49,19 @@ class TestIsRetryable:
 
     def test_service_unavailable_is_retryable(self):
         assert _is_retryable(Exception("service unavailable temporarily")) is True
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "401 Unauthorized: rate limit service unavailable",
+            "403 Forbidden: provider overloaded",
+            "402 Payment Required: service unavailable",
+            "billing account rate limit reached",
+            "insufficient credits while provider is overloaded",
+        ],
+    )
+    def test_auth_and_billing_failures_are_never_retryable(self, message):
+        assert _is_retryable(Exception(message)) is False
 
     def test_400_is_not_retryable(self):
         assert _is_retryable(Exception("Client error '400 Bad Request'")) is False
@@ -53,6 +84,16 @@ class TestIsRetryable:
 # ---------------------------------------------------------------------------
 
 class TestClassifyError:
+    def test_empty_assistant_content_error_carries_finish_reason_and_is_infra(self):
+        error = resilience.EmptyAssistantContentError(
+            model_name="candidate/model",
+            finish_reason="stop",
+        )
+
+        assert error.finish_reason == "stop"
+        assert error.model_name == "candidate/model"
+        assert _classify_error(error) == "infra"
+
     def test_429_is_infra(self):
         assert _classify_error(Exception("429 Too Many Requests")) == "infra"
 
@@ -94,6 +135,97 @@ class TestClassifyError:
 
 class TestRetryWithBackoff:
     @pytest.mark.asyncio
+    async def test_length_retry_increases_tokens_to_configured_cap_and_exposes_diagnostics(self):
+        config = {
+            "max_tokens": 100,
+            "empty_response_retry_token_multiplier": 2.0,
+            "empty_response_retry_max_tokens": 150,
+        }
+        retry_diagnostics = []
+        call_tokens = []
+
+        async def length_then_success():
+            call_tokens.append(config["max_tokens"])
+            if len(call_tokens) == 1:
+                error = resilience.EmptyAssistantContentError(
+                    model_name="candidate/model",
+                    finish_reason="length",
+                )
+                error.promptpressure_diagnostics = {
+                    "usage": {"prompt_tokens": 4, "completion_tokens": 100, "cost": 0.02}
+                }
+                raise error
+            return "ok"
+
+        def on_retry(error, retry_number):
+            retry_diagnostics.append(error.promptpressure_diagnostics)
+            resilience.increase_completion_allowance(config)
+
+        result, retries = await _retry_with_backoff(
+            length_then_success,
+            max_retries=3,
+            base_delay=0,
+            on_retry=on_retry,
+        )
+
+        assert result == "ok"
+        assert retries == 1
+        assert call_tokens == [100, 150]
+        assert retry_diagnostics == [
+            {"usage": {"prompt_tokens": 4, "completion_tokens": 100, "cost": 0.02}}
+        ]
+
+    @pytest.mark.asyncio
+    async def test_empty_stop_retries_only_once_even_with_larger_budget(self):
+        call_count = 0
+
+        async def always_empty():
+            nonlocal call_count
+            call_count += 1
+            raise resilience.EmptyAssistantContentError(
+                model_name="candidate/model",
+                finish_reason="stop",
+            )
+
+        with pytest.raises(resilience.EmptyAssistantContentError) as exc_info:
+            await _retry_with_backoff(
+                always_empty,
+                max_retries=3,
+                base_delay=0,
+            )
+
+        assert call_count == 2
+        assert exc_info.value.promptpressure_retries_used == 1
+
+    @pytest.mark.asyncio
+    async def test_transient_retry_does_not_consume_the_single_empty_retry(self):
+        errors = iter([
+            Exception("429 Too Many Requests"),
+            resilience.EmptyAssistantContentError(
+                model_name="candidate/model",
+                finish_reason="length",
+            ),
+        ])
+        call_count = 0
+
+        async def eventually_succeeds():
+            nonlocal call_count
+            call_count += 1
+            if call_count <= 2:
+                raise next(errors)
+            return "ok"
+
+        result, retries = await _retry_with_backoff(
+            eventually_succeeds,
+            max_retries=3,
+            base_delay=0,
+        )
+
+        assert result == "ok"
+        assert retries == 2
+        assert call_count == 3
+
+    @pytest.mark.asyncio
     async def test_success_on_first_try(self):
         fn = AsyncMock(return_value="ok")
         result, retries = await _retry_with_backoff(fn, max_retries=3, base_delay=0.01)
@@ -120,9 +252,10 @@ class TestRetryWithBackoff:
     @pytest.mark.asyncio
     async def test_exhausts_retries_then_raises(self):
         fn = AsyncMock(side_effect=Exception("503 Service Unavailable"))
-        with pytest.raises(Exception, match="503"):
+        with pytest.raises(Exception, match="503") as exc_info:
             await _retry_with_backoff(fn, max_retries=2, base_delay=0.01)
         assert fn.call_count == 3  # initial + 2 retries
+        assert exc_info.value.promptpressure_retries_used == 2
 
     @pytest.mark.asyncio
     async def test_non_retryable_raises_immediately(self):

@@ -62,7 +62,8 @@ class RunLog:
     def record(self, entry_id, model, provider=None, latency=0.0,
                tokens=None, cost=None, retries=0,
                error=None, error_type=None,
-               multi_turn=False, turns=1, batch=False):
+               multi_turn=False, turns=1, batch=False,
+               turns_attempted=None, turn_retries=None, attempts=None):
         """Log a single request."""
         self._count += 1
         line = {
@@ -74,12 +75,15 @@ class RunLog:
             "provider": provider,
             "latency_s": round(latency, 3),
             "tokens": tokens or {},
-            "cost_usd": round(cost, 6) if cost else None,
+            "cost_usd": round(cost, 6) if cost is not None else None,
             "retries": retries,
             "error": error,
             "error_type": error_type,
             "multi_turn": multi_turn,
             "turns": turns,
+            "turns_attempted": turns if turns_attempted is None else turns_attempted,
+            "turn_retries": turn_retries or [],
+            "attempts": attempts or [],
             "batch": batch,
         }
         self._file.write(json.dumps(line) + "\n")

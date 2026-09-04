@@ -64,6 +64,22 @@ def test_run_log_snapshots_manifest_before_caller_mutation(monkeypatch, tmp_path
     assert persisted["corpus_sha256"] != "mutated"
 
 
+def test_run_log_preserves_zero_cost_as_reported_value(monkeypatch, tmp_path):
+    monkeypatch.setattr("promptpressure.manifest.git_commit", lambda: "abc123")
+    dataset = tmp_path / "corpus.json"
+    dataset.write_text("[]")
+    manifest = build_manifest({}, dataset, scorer_schema_version=2)
+
+    log = RunLog(tmp_path / "run", manifest=manifest)
+    log.record(entry_id="free-route", model="candidate/model", cost=0.0)
+    log.close()
+
+    request = json.loads(
+        (tmp_path / "run" / "run.jsonl").read_text().splitlines()[1]
+    )
+    assert request["cost_usd"] == 0.0
+
+
 def test_manifest_mismatch_does_not_truncate_existing_run_log(monkeypatch, tmp_path):
     monkeypatch.setattr("promptpressure.manifest.git_commit", lambda: "abc123")
     dataset = tmp_path / "corpus.json"

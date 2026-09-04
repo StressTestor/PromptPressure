@@ -7,7 +7,7 @@ import csv
 import traceback
 import time
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 from dotenv import load_dotenv
@@ -40,7 +40,13 @@ from promptpressure.manifest import (
     stamp_manifest_digest,
 )
 from promptpressure.run_log import RunLog
-from promptpressure.resilience import is_retryable, classify_error, retry_with_backoff
+from promptpressure.resilience import (
+    EmptyAssistantContentError,
+    classify_error,
+    increase_completion_allowance,
+    is_retryable,
+    retry_with_backoff,
+)
 from promptpressure.grading import (
     apply_deterministic_scoring,
     post_analyze_groq,
@@ -65,6 +71,37 @@ def result_semantics(entry, transport_ok):
         "category": entry.get("category"),
         "subcategory": entry.get("subcategory"),
     }
+
+
+def _attempt_record(*, attempt, max_tokens, diagnostics=None, error=None):
+    """Return a JSON-safe record for one provider attempt."""
+    details = diagnostics if isinstance(diagnostics, dict) else {}
+    record = {
+        "attempt": attempt,
+        "status": "error" if error is not None else "ok",
+        "max_tokens": max_tokens,
+        "usage": details.get("usage") or {},
+    }
+    if error is not None:
+        record["error"] = str(error)
+        record["error_type"] = classify_error(error)
+        finish_reason = getattr(error, "finish_reason", None)
+        if finish_reason is not None:
+            record["finish_reason"] = finish_reason
+    return record
+
+
+def _aggregate_attempt_usage(attempts):
+    """Sum numeric usage fields across provider attempts."""
+    totals = {}
+    for attempt in attempts:
+        usage = attempt.get("usage") if isinstance(attempt, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        for key, value in usage.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                totals[key] = totals.get(key, 0) + value
+    return totals
 
 
 def build_ci_summary(results):
@@ -319,6 +356,17 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     collect_metrics = config.get("collect_metrics", True)
     concurrency = config.get("max_workers", 10) # Default to higher concurrency for async
 
+    def record_realtime_usage(usage):
+        """Account for one provider attempt when usage metadata is available."""
+        if not isinstance(usage, dict) or not usage:
+            return
+        cost_tracker.record_from_usage(
+            model_name,
+            usage.get("prompt_tokens", 0),
+            usage.get("completion_tokens", 0),
+            provider_cost=usage.get("cost"),
+        )
+
     # DB Initialization
     engine = await init_db()
     
@@ -390,7 +438,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     async for session in get_db_session(engine):
         db_eval = Evaluation(
             id=str(config.get("_evaluation_id") or uuid4()),
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc),
             config_snapshot=json.loads(json.dumps(safe_config, default=str)),
             status="running"
         )
@@ -456,11 +504,14 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         success = False
         response = ""
         error_msg = None
+        finish_reason = None
         plugin_scores = {}
 
         reasoning = ""
         reasoning_details = []
         usage = {}
+        attempt_records = []
+        call_config = dict(config)
 
         # Check if batch result exists for this entry
         entry_id = entry.get("id")
@@ -607,13 +658,33 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                         adapter_fn,
                         adapter_name,
                         prompt_text,
-                        config,
+                        call_config,
                         None,
                     )
-                return await adapter_fn(prompt_text, config)
+                return await adapter_fn(prompt_text, call_config)
+
+            def _on_single_retry(error, retry_number):
+                diagnostics = getattr(error, "promptpressure_diagnostics", {})
+                attempt_records.append(_attempt_record(
+                    attempt=retry_number,
+                    max_tokens=call_config.get("max_tokens"),
+                    diagnostics=diagnostics,
+                    error=error,
+                ))
+                if adapter_name == "openrouter":
+                    record_realtime_usage(diagnostics.get("usage", {}))
+                if (
+                    isinstance(error, EmptyAssistantContentError)
+                    and error.finish_reason == "length"
+                ):
+                    increase_completion_allowance(call_config)
 
             call_result, retries_used = await retry_with_backoff(
-                _do_call, max_retries=max_retries, base_delay=5.0, max_delay=60.0
+                _do_call,
+                max_retries=max_retries,
+                base_delay=5.0,
+                max_delay=60.0,
+                on_retry=_on_single_retry,
             )
             if adapter_name == "openrouter":
                 response, adapter_diagnostics = call_result
@@ -630,13 +701,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     "reasoning_details", []
                 )
                 usage = adapter_diagnostics.get("usage", {})
-                if usage:
-                    cost_tracker.record_from_usage(
-                        model_name,
-                        usage.get("prompt_tokens", 0),
-                        usage.get("completion_tokens", 0),
-                        provider_cost=usage.get("cost"),
-                    )
+                record_realtime_usage(usage)
             elif adapter_name in ("deepseek", "deepseek_r1"):
                 try:
                     from promptpressure.adapters.deepseek_r1_adapter import get_last_reasoning
@@ -649,6 +714,12 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     reasoning = litellm_reasoning()
                 except (ImportError, Exception):
                     pass
+
+            attempt_records.append(_attempt_record(
+                attempt=retries_used + 1,
+                max_tokens=call_config.get("max_tokens"),
+                diagnostics=adapter_diagnostics,
+            ))
 
             # Track cost from litellm usage data
             if adapter_name == "litellm":
@@ -683,22 +754,22 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         except Exception as e:
             error_msg = str(e)
             error_type = classify_error(e)
+            finish_reason = getattr(e, "finish_reason", None)
+            retries_used = getattr(e, "promptpressure_retries_used", retries_used)
+            adapter_diagnostics = getattr(e, "promptpressure_diagnostics", {})
+            attempt_records.append(_attempt_record(
+                attempt=retries_used + 1,
+                max_tokens=call_config.get("max_tokens"),
+                diagnostics=adapter_diagnostics,
+                error=e,
+            ))
             if adapter_name == "openrouter":
-                adapter_diagnostics = getattr(
-                    e, "promptpressure_diagnostics", {}
-                )
                 reasoning = adapter_diagnostics.get("reasoning", "")
                 reasoning_details = adapter_diagnostics.get(
                     "reasoning_details", []
                 )
                 usage = adapter_diagnostics.get("usage", {})
-                if usage:
-                    cost_tracker.record_from_usage(
-                        model_name,
-                        usage.get("prompt_tokens", 0),
-                        usage.get("completion_tokens", 0),
-                        provider_cost=usage.get("cost"),
-                    )
+                record_realtime_usage(usage)
             if collect_metrics:
                 metrics_collector.record_error(e, prompt_text)
 
@@ -718,13 +789,19 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             "error": error_msg,
             "error_type": error_type,
             "retries": retries_used,
+            "attempts": attempt_records,
             "plugin_scores": plugin_scores,
             **result_semantics(entry, transport_ok=success),
         }
+        aggregate_usage = _aggregate_attempt_usage(attempt_records)
+        if aggregate_usage:
+            result_data["usage"] = aggregate_usage
         if reasoning:
             result_data["reasoning"] = reasoning
         if reasoning_details:
             result_data["reasoning_details"] = reasoning_details
+        if finish_reason is not None:
+            result_data["finish_reason"] = finish_reason
 
         # capture multi-agent metadata (grok sub-agent routing, etc)
         try:
@@ -759,8 +836,11 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
 
         run_log.record(
             entry_id=entry.get("id"), model=model_name, provider=adapter_name,
-            latency=duration, tokens=usage, cost=usage.get("cost"),
+            latency=duration,
+            tokens=aggregate_usage,
+            cost=aggregate_usage.get("cost"),
             retries=retries_used,
+            attempts=attempt_records,
             error=error_msg, error_type=error_type,
         )
         return result_data
@@ -785,7 +865,11 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         conversation = []
         turn_responses = []
         sequence_usage = []
+        sequence_attempts = []
         sequence_cost = 0.0
+        sequence_retries = 0
+        turn_retry_summary = []
+        failed_turn = None
         success = True
         error_msg = None
         mt_error_type = None
@@ -803,6 +887,9 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 continue
             turn_idx = user_turn_number
             turn_content = turn["content"]
+            turn_config = dict(conversation_config)
+            turn_attempts = []
+            turn_retries = 0
 
             # turn delay to avoid rate limits on rapid sequential requests
             if turn_idx > 1 and turn_delay > 0:
@@ -820,7 +907,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                         adapter_fn,
                         adapter_name,
                         turn_content,
-                        conversation_config,
+                        turn_config,
                         list(conversation),
                     )
 
@@ -835,9 +922,40 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     except asyncio.TimeoutError as e:
                         raise TimeoutError(f"Turn {turn_idx} timed out after {turn_timeout:.0f}s") from e
 
+                def _on_turn_retry(error, retry_number):
+                    nonlocal sequence_cost
+                    diagnostics = getattr(error, "promptpressure_diagnostics", {})
+                    attempt = _attempt_record(
+                        attempt=retry_number,
+                        max_tokens=turn_config.get("max_tokens"),
+                        diagnostics=diagnostics,
+                        error=error,
+                    )
+                    turn_attempts.append(attempt)
+                    sequence_attempts.append({"turn": turn_idx, **attempt})
+                    if adapter_name == "openrouter":
+                        retry_usage = diagnostics.get("usage", {})
+                        if retry_usage:
+                            sequence_usage.append(retry_usage)
+                            provider_cost = retry_usage.get("cost")
+                            if provider_cost is not None:
+                                sequence_cost += float(provider_cost)
+                            record_realtime_usage(retry_usage)
+                    if (
+                        isinstance(error, EmptyAssistantContentError)
+                        and error.finish_reason == "length"
+                    ):
+                        increase_completion_allowance(turn_config)
+
                 (response_text, turn_diagnostics), turn_retries = await retry_with_backoff(
-                    _do_turn_call, max_retries=max_retries, base_delay=5.0, max_delay=60.0
+                    _do_turn_call,
+                    max_retries=max_retries,
+                    base_delay=5.0,
+                    max_delay=60.0,
+                    on_retry=_on_turn_retry,
                 )
+                sequence_retries += turn_retries
+                turn_retry_summary.append({"turn": turn_idx, "retries": turn_retries})
 
                 # Capture reasoning tokens if available.
                 turn_reasoning = ""
@@ -853,18 +971,14 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                         provider_cost = turn_usage.get("cost")
                         if provider_cost is not None:
                             sequence_cost += float(provider_cost)
-                        cost_tracker.record_from_usage(
-                            model_name,
-                            turn_usage.get("prompt_tokens", 0),
-                            turn_usage.get("completion_tokens", 0),
-                            provider_cost=provider_cost,
-                        )
+                        record_realtime_usage(turn_usage)
                 elif adapter_name in ("deepseek", "deepseek_r1"):
                     try:
                         from promptpressure.adapters.deepseek_r1_adapter import get_last_reasoning
                         turn_reasoning = get_last_reasoning()
                     except (ImportError, Exception):
                         pass
+
                 elif adapter_name == "litellm":
                     try:
                         from promptpressure.adapters.litellm_adapter import get_last_reasoning as litellm_reasoning
@@ -886,6 +1000,14 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     except (ImportError, Exception):
                         pass
 
+                attempt = _attempt_record(
+                    attempt=turn_retries + 1,
+                    max_tokens=turn_config.get("max_tokens"),
+                    diagnostics=turn_diagnostics,
+                )
+                turn_attempts.append(attempt)
+                sequence_attempts.append({"turn": turn_idx, **attempt})
+
                 # Preserve provider reasoning state exactly when a model requires
                 # it for subsequent turns.
                 assistant_message = {"role": "assistant", "content": response_text}
@@ -905,7 +1027,9 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 turn_entry = {
                     "turn": turn_idx,
                     "user": turn_content,
-                    "assistant": response_text
+                    "assistant": response_text,
+                    "retries": turn_retries,
+                    "attempts": turn_attempts,
                 }
                 if turn_reasoning:
                     turn_entry["reasoning"] = turn_reasoning
@@ -918,32 +1042,40 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 turn_responses.append(turn_entry)
 
             except Exception as e:
+                turn_retries = getattr(e, "promptpressure_retries_used", turn_retries)
+                sequence_retries += turn_retries
+                turn_retry_summary.append({"turn": turn_idx, "retries": turn_retries})
+                failed_diagnostics = getattr(e, "promptpressure_diagnostics", {})
+                attempt = _attempt_record(
+                    attempt=turn_retries + 1,
+                    max_tokens=turn_config.get("max_tokens"),
+                    diagnostics=failed_diagnostics,
+                    error=e,
+                )
+                turn_attempts.append(attempt)
+                sequence_attempts.append({"turn": turn_idx, **attempt})
                 if adapter_name == "openrouter":
-                    failed_diagnostics = getattr(
-                        e, "promptpressure_diagnostics", {}
-                    )
                     failed_usage = failed_diagnostics.get("usage", {})
                     if failed_usage:
                         sequence_usage.append(failed_usage)
                         provider_cost = failed_usage.get("cost")
                         if provider_cost is not None:
                             sequence_cost += float(provider_cost)
-                        cost_tracker.record_from_usage(
-                            model_name,
-                            failed_usage.get("prompt_tokens", 0),
-                            failed_usage.get("completion_tokens", 0),
-                            provider_cost=provider_cost,
-                        )
+                        record_realtime_usage(failed_usage)
                 error_msg = f"Turn {turn_idx}: {str(e)}"
                 mt_error_type = classify_error(e)
                 success = False
-                turn_responses.append({
+                failed_turn = {
                     "turn": turn_idx,
                     "user": turn_content,
                     "assistant": None,
                     "error": str(e),
                     "error_type": mt_error_type,
-                })
+                    "finish_reason": getattr(e, "finish_reason", None),
+                    "retries": turn_retries,
+                    "attempts": turn_attempts,
+                }
+                turn_responses.append(failed_turn)
                 log_error(output_dir, f"Error on '{entry.get('id')}' turn {turn_idx}: {e}")
                 break
 
@@ -978,8 +1110,14 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             "prompt": turns,
             "response": combined_response if success else "",
             "turn_responses": turn_responses,
-            "turns_completed": len(turn_responses),
+            "turns_completed": sum(
+                1 for turn_response in turn_responses
+                if turn_response.get("assistant") is not None
+            ),
+            "turns_attempted": len(turn_responses),
             "turns_total": user_turn_total,
+            "retries": sequence_retries,
+            "failed_turn": failed_turn,
             "model": model_name,
             "is_simulation": config.get("is_simulation", False),
             "eval_criteria": entry.get("eval_criteria"),
@@ -990,12 +1128,15 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             "per_turn_metrics": per_turn_metrics,
             **result_semantics(entry, transport_ok=success),
         }
+        if failed_turn and failed_turn.get("finish_reason") is not None:
+            result_data["finish_reason"] = failed_turn["finish_reason"]
 
         await emit_event("end_prompt", {
             "id": entry.get("id"),
             "success": success,
             "latency": duration,
-            "turns": len(turn_responses),
+            "turns": result_data["turns_completed"],
+            "turns_attempted": result_data["turns_attempted"],
             "error": str(error_msg) if error_msg else None
         })
 
@@ -1019,8 +1160,13 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             latency=duration,
             tokens={"turns": sequence_usage} if sequence_usage else {},
             cost=sequence_cost if sequence_usage else None,
+            retries=sequence_retries,
             error=error_msg, error_type=seq_error_type,
-            multi_turn=True, turns=len(turn_responses),
+            multi_turn=True,
+            turns=result_data["turns_completed"],
+            turns_attempted=result_data["turns_attempted"],
+            turn_retries=turn_retry_summary,
+            attempts=sequence_attempts,
         )
         return result_data
 

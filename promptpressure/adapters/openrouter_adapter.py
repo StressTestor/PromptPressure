@@ -10,6 +10,7 @@ from contextvars import ContextVar
 import httpx
 import asyncio
 from promptpressure.rate_limit import AsyncRateLimiter
+from promptpressure.resilience import EmptyAssistantContentError
 
 
 _last_reasoning = ContextVar("openrouter_last_reasoning", default="")
@@ -73,20 +74,23 @@ async def generate_response(prompt, model_name="openai/gpt-oss-20b:free", config
         response = await client.post(endpoint, headers=headers, json=data)
         response.raise_for_status()
         result = response.json()
+        _last_usage.set(result.get("usage") or {})
         choices = result.get("choices") or []
         if not choices:
-            raise ValueError(f"empty response: no choices returned (model={model_name})")
+            raise EmptyAssistantContentError(
+                model_name=model_name,
+                finish_reason="unknown",
+            )
         message = choices[0].get("message", {})
         _last_reasoning.set(
             message.get("reasoning") or message.get("reasoning_content") or ""
         )
         _last_reasoning_details.set(message.get("reasoning_details") or [])
-        _last_usage.set(result.get("usage") or {})
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
             finish_reason = choices[0].get("finish_reason") or "unknown"
-            raise ValueError(
-                "empty response: no assistant content returned "
-                f"(model={model_name}, finish_reason={finish_reason})"
+            raise EmptyAssistantContentError(
+                model_name=model_name,
+                finish_reason=finish_reason,
             )
         return content

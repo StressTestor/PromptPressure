@@ -51,6 +51,18 @@ class Settings(BaseSettings):
     seed: Optional[int] = Field(None, description="Provider sampling seed when supported")
     timeout: int = Field(60, ge=1, le=3600, description="Request timeout in seconds")
     max_tokens: int = Field(4096, ge=1, le=1_000_000, description="Maximum response tokens")
+    empty_response_retry_token_multiplier: float = Field(
+        2.0,
+        gt=1.0,
+        le=8.0,
+        description="Completion-token multiplier for one retry after an empty length-limited response",
+    )
+    empty_response_retry_max_tokens: Optional[int] = Field(
+        None,
+        ge=1,
+        le=1_000_000,
+        description="Optional absolute token cap for the empty length-response retry",
+    )
     omit_temperature: bool = Field(False, description="Omit temperature when the selected provider route does not support it")
     use_timestamp_output_dir: bool = Field(True, description="Create a timestamped output directory")
     post_analyze: bool = Field(False, description="Whether to grade completed model responses")
@@ -147,6 +159,14 @@ class Settings(BaseSettings):
         """Validate configuration integrity."""
         if not self.model:
             self.model = self.model_name
+
+        if (
+            self.empty_response_retry_max_tokens is not None
+            and self.empty_response_retry_max_tokens <= self.max_tokens
+        ):
+            raise ValueError(
+                "empty_response_retry_max_tokens must be greater than max_tokens"
+            )
 
         if self.batch_route:
             if self.adapter.lower() != "openrouter":

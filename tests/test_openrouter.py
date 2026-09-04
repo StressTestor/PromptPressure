@@ -4,6 +4,7 @@ import asyncio
 from promptpressure.adapters import load_adapter
 from promptpressure.adapters import openrouter_adapter
 from promptpressure.cli import call_adapter_with_diagnostics
+from promptpressure.resilience import EmptyAssistantContentError
 
 def test_openrouter_adapter_loading_and_key_validation():
     # Try to load the OpenRouter adapter
@@ -215,7 +216,55 @@ async def test_openrouter_rejects_reasoning_only_response(monkeypatch):
     monkeypatch.setattr(openrouter_adapter.httpx, "AsyncClient", Client)
     monkeypatch.setattr(openrouter_adapter.AsyncRateLimiter, "wait", no_wait)
 
-    with pytest.raises(ValueError, match="finish_reason=length"):
+    with pytest.raises(EmptyAssistantContentError, match="finish_reason=length") as exc_info:
         await openrouter_adapter.generate_response(
             "hello", "google/gemini-3.8-flash", {"max_tokens": 16}
         )
+
+    assert exc_info.value.model_name == "google/gemini-3.8-flash"
+    assert exc_info.value.finish_reason == "length"
+
+
+@pytest.mark.asyncio
+async def test_openrouter_no_choices_preserves_usage_before_typed_error(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "choices": [],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 0, "cost": 0.004},
+            }
+
+    class Client:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, endpoint, headers, json):
+            return Response()
+
+    async def no_wait(*args, **kwargs):
+        return None
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(openrouter_adapter.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(openrouter_adapter.AsyncRateLimiter, "wait", no_wait)
+
+    with pytest.raises(EmptyAssistantContentError) as exc_info:
+        await openrouter_adapter.generate_response(
+            "hello", "candidate/model", {"max_tokens": 16}
+        )
+
+    assert exc_info.value.finish_reason == "unknown"
+    assert openrouter_adapter.get_last_usage() == {
+        "prompt_tokens": 3,
+        "completion_tokens": 0,
+        "cost": 0.004,
+    }
