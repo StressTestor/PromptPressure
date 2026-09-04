@@ -178,6 +178,7 @@ def effective_generation_parameters(config: Mapping[str, Any]) -> dict[str, Any]
         isinstance(runtime, Mapping) and runtime.get("batch_mode") is True
     )
     omit_temperature = bool(config.get("omit_temperature", False))
+    omit_max_tokens = bool(config.get("omit_max_tokens", False))
     temperature = config.get("temperature")
     max_tokens = config.get("max_tokens")
     seed = config.get("seed")
@@ -187,7 +188,10 @@ def effective_generation_parameters(config: Mapping[str, Any]) -> dict[str, Any]
             "sent": not omit_temperature and temperature is not None,
             "value": None if omit_temperature else temperature,
         },
-        "max_tokens": {"sent": max_tokens is not None, "value": max_tokens},
+        "max_tokens": {
+            "sent": not omit_max_tokens and max_tokens is not None,
+            "value": None if omit_max_tokens else max_tokens,
+        },
         "seed": {"sent": seed is not None, "value": seed},
         "route": route,
         "batch_mode": batch_mode,

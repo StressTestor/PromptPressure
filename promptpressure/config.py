@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     seed: Optional[int] = Field(None, description="Provider sampling seed when supported")
     timeout: int = Field(60, ge=1, le=3600, description="Request timeout in seconds")
     max_tokens: int = Field(4096, ge=1, le=1_000_000, description="Maximum response tokens")
+    omit_max_tokens: bool = Field(
+        False,
+        description="Record max_tokens as unsent when the provider route cannot accept it",
+    )
     empty_response_retry_token_multiplier: float = Field(
         2.0,
         gt=1.0,

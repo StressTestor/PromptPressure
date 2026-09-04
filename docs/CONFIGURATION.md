@@ -13,6 +13,8 @@ configs are YAML files in `configs/`. pass one or more to the CLI with `--multi-
 | `output` | string | yes | filename for raw CSV output |
 | `output_dir` | string | no | directory for outputs (default: `outputs`) |
 | `temperature` | float | no | sampling temperature, 0.0-2.0 (default: 0.7) |
+| `omit_temperature` | bool | no | record temperature as unsent for routes that cannot accept it |
+| `omit_max_tokens` | bool | no | record max tokens as unsent for routes that cannot accept it |
 | `is_simulation` | bool | no | flag simulation runs (default: false) |
 
 ## performance

@@ -7,8 +7,9 @@ output: eval_opencode_go_omen_alpha.csv
 output_dir: outputs
 tier: full
 use_timestamp_output_dir: true
-max_workers: 1
+max_workers: 3
 timeout: 240
 omit_temperature: true
+omit_max_tokens: true
 collect_metrics: true
 data_policy_acknowledgement: synthetic

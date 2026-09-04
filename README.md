@@ -368,7 +368,8 @@ connect it from OpenCode with `/connect`, choose **OpenCode Go**, then select an
 explicit `opencode-go/...` model. the adapter rejects other namespaces instead
 of silently routing them through a different OpenCode provider. multi-turn runs
 resume explicit, evaluation-scoped session ids and never use global
-`--continue` state.
+`--continue` state. the CLI route does not expose temperature or maximum-token
+controls, so Go configs mark both as unsent in the run manifest.
 
 ```bash
 promptpressure --multi-config configs/config_opencode_go.yaml

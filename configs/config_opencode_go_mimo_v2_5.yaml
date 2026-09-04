@@ -4,7 +4,8 @@ model_name: OpenCode Go MiMo v2.5
 dataset: evals_dataset.json
 output: results.csv
 output_dir: outputs_opencode_go_mimo_v2_5
-temperature: 0.7
+omit_temperature: true
+omit_max_tokens: true
 max_workers: 1
 timeout: 240
 collect_metrics: true

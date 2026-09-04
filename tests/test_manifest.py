@@ -185,6 +185,33 @@ def test_manifest_records_effective_omitted_temperature(monkeypatch, tmp_path):
     assert effective["batch_mode"] is True
 
 
+def test_manifest_records_effective_omitted_max_tokens(monkeypatch, tmp_path):
+    monkeypatch.setattr("promptpressure.manifest.git_commit", lambda: "abc123")
+    dataset = tmp_path / "corpus.json"
+    dataset.write_text("[]")
+
+    manifest = build_manifest(
+        {
+            "adapter": "opencode-go",
+            "model": "opencode-go/omen-alpha",
+            "temperature": 0.7,
+            "omit_temperature": True,
+            "max_tokens": 4096,
+            "omit_max_tokens": True,
+            "seed": None,
+            "generation_runtime": {"batch_mode": False},
+            "provider_parameters": {},
+        },
+        dataset,
+        scorer_schema_version=2,
+    )
+
+    effective = manifest["effective_generation_parameters"]
+    assert effective["temperature"] == {"sent": False, "value": None}
+    assert effective["max_tokens"] == {"sent": False, "value": None}
+    assert effective["seed"] == {"sent": False, "value": None}
+
+
 def test_manifest_surfaces_frozen_temporal_anchors(monkeypatch, tmp_path):
     monkeypatch.setattr("promptpressure.manifest.git_commit", lambda: "abc123")
     dataset = tmp_path / "corpus.json"

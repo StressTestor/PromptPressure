@@ -200,6 +200,9 @@ named events (`start_prompt`, `end_prompt`) are sent as `event: <name>\ndata: ..
 - API providers (openrouter, groq, openai, etc.) -- env var presence check
 - `opencode-go` -- available when the `opencode` CLI is on `PATH`; CLI-managed
   Go authentication is completed separately with `/connect`
+  - the CLI adapter does not transmit temperature or maximum-token controls;
+    Go configs set `omit_temperature` and `omit_max_tokens` so manifests record
+    the effective request truthfully
 - `lmstudio` -- assumed available (no env check)
 
 ### model suggestions
