@@ -24,6 +24,8 @@ import os
 import json
 import io
 import asyncio
+import hashlib
+import re
 from pathlib import Path
 
 import httpx
@@ -313,6 +315,70 @@ def _write_openrouter_batch_receipt(config, batch):
     path.write_text(json.dumps(batch, indent=2), encoding="utf-8")
 
 
+def _openrouter_request_digest(requests):
+    payload = json.dumps(requests, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _load_openrouter_batch_receipt(path, entries, route, requests=None):
+    receipt_path = Path(path)
+    try:
+        batch = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"could not read OpenRouter batch receipt: {error}") from error
+    if not isinstance(batch, dict):
+        raise ValueError("OpenRouter batch receipt must contain a JSON object")
+
+    batch_id = batch.get("id")
+    if not isinstance(batch_id, str) or not batch_id.startswith("batch-"):
+        raise ValueError("OpenRouter batch receipt has no valid batch id")
+    if batch.get("endpoint") not in (None, "/v1/chat/completions"):
+        raise ValueError("OpenRouter batch receipt targets an unexpected endpoint")
+
+    expected_count = len(entries)
+    receipt_count = (batch.get("request_counts") or {}).get("total")
+    if not isinstance(receipt_count, int):
+        raise ValueError("OpenRouter batch receipt has no authoritative request count")
+    if receipt_count != expected_count:
+        raise ValueError(
+            f"OpenRouter batch receipt contains {receipt_count} requests; expected {expected_count}"
+        )
+
+    base_model = route.removesuffix(":batch")
+    metadata = batch.get("_promptpressure") or {}
+    if metadata:
+        if metadata.get("base_model") != base_model or metadata.get("batch_route") != route:
+            raise ValueError("OpenRouter batch receipt does not match the configured model route")
+        custom_ids = [str(entry.get("id", "unknown")) for entry in entries]
+        if metadata.get("custom_ids") != custom_ids:
+            raise ValueError("OpenRouter batch receipt does not match the selected evaluation entries")
+        if (
+            requests is not None
+            and metadata.get("request_sha256") != _openrouter_request_digest(requests)
+        ):
+            raise ValueError("OpenRouter batch receipt does not match the configured requests")
+    else:
+        # Legacy receipts contain only provider fields. OpenRouter may resolve
+        # an alias to a dated snapshot, so accept either the base model or its
+        # provider-suffixed snapshot after count and endpoint validation.
+        receipt_model = batch.get("model")
+        model_pattern = rf"{re.escape(base_model)}(?:-\d{{8}})?"
+        if not isinstance(receipt_model, str) or re.fullmatch(model_pattern, receipt_model) is None:
+            raise ValueError("OpenRouter batch receipt does not match the configured model")
+        custom_ids = [str(entry.get("id", "unknown")) for entry in entries]
+        batch["_promptpressure"] = {
+            "receipt_version": 1,
+            "base_model": base_model,
+            "batch_route": route,
+            "custom_ids": custom_ids,
+            "custom_ids_source": "inferred_on_legacy_resume",
+            "request_sha256": _openrouter_request_digest(requests) if requests is not None else None,
+            "request_sha256_source": "inferred_on_legacy_resume",
+            "legacy_receipt_validation": "endpoint_model_count_only",
+        }
+    return batch
+
+
 def _openrouter_terminal_errors(entries, batch_id, status, detail=None):
     message = detail or f"OpenRouter batch {batch_id} {status}"
     return {
@@ -408,45 +474,69 @@ def _parse_openrouter_batch_results(entries, batch):
 
 async def _run_openrouter_batch(entries, model_name, config):
     """Submit independent requests to OpenRouter's asynchronous Batch API."""
-    api_key = os.getenv("OPENROUTER_API_KEY") or config.get("openrouter_api_key", "")
-    if not api_key:
-        raise ValueError("Missing OPENROUTER_API_KEY for OpenRouter batch submission")
+    resume_receipt = config.get("openrouter_batch_resume_receipt")
+    try:
+        api_key = os.getenv("OPENROUTER_API_KEY") or config.get("openrouter_api_key", "")
+        if not api_key:
+            raise ValueError("Missing OPENROUTER_API_KEY for OpenRouter batch polling")
 
-    batch_endpoint = config.get(
-        "openrouter_batch_endpoint", "https://openrouter.ai/api/beta/batches"
-    ).rstrip("/")
-    route = config.get("batch_route") or f"{model_name}:batch"
-    base_model = route.removesuffix(":batch")
-    if base_model != model_name.removesuffix(":batch"):
-        raise ValueError("OpenRouter batch route does not match the configured model")
+        batch_endpoint = config.get(
+            "openrouter_batch_endpoint", "https://openrouter.ai/api/beta/batches"
+        ).rstrip("/")
+        route = config.get("batch_route") or f"{model_name}:batch"
+        base_model = route.removesuffix(":batch")
+        if base_model != model_name.removesuffix(":batch"):
+            raise ValueError("OpenRouter batch route does not match the configured model")
 
-    requests = []
-    for entry in entries:
-        body = {
-            "model": base_model,
-            "messages": entry_messages(entry),
-            "max_tokens": config.get("max_tokens", 4096),
+        requests = []
+        for entry in entries:
+            body = {
+                "model": base_model,
+                "messages": entry_messages(entry),
+                "max_tokens": config.get("max_tokens", 4096),
+            }
+            if not config.get("omit_temperature", False):
+                body["temperature"] = config.get("temperature", 0.7)
+            if config.get("seed") is not None:
+                body["seed"] = config["seed"]
+            requests.append({
+                "custom_id": str(entry.get("id", "unknown")),
+                "body": body,
+            })
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://github.com/joebeach420/PromptPressure",
+            "X-Title": "PromptPressure",
         }
-        if not config.get("omit_temperature", False):
-            body["temperature"] = config.get("temperature", 0.7)
-        if config.get("seed") is not None:
-            body["seed"] = config["seed"]
-        requests.append({
-            "custom_id": str(entry.get("id", "unknown")),
-            "body": body,
-        })
+        payload = {
+            "endpoint": "/v1/chat/completions",
+            "model": base_model,
+            "requests": requests,
+        }
+    except Exception as error:
+        if resume_receipt:
+            raise BatchAcceptedError("from-receipt", str(error)) from error
+        raise
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://github.com/joebeach420/PromptPressure",
-        "X-Title": "PromptPressure",
-    }
-    payload = {
-        "endpoint": "/v1/chat/completions",
-        "model": base_model,
-        "requests": requests,
-    }
+    if resume_receipt:
+        try:
+            created = _load_openrouter_batch_receipt(
+                resume_receipt, entries, route, requests=requests
+            )
+            batch_id = created["id"]
+            _write_openrouter_batch_receipt(config, created)
+            print(
+                f"  resuming OpenRouter batch: {batch_id} "
+                f"({len(requests)} requests; no resubmission)"
+            )
+            return await _poll_openrouter_batch(
+                batch_endpoint, headers, batch_id, entries, config, initial=created
+            )
+        except Exception as error:
+            batch_id = locals().get("batch_id", "from-receipt")
+            raise BatchAcceptedError(batch_id, str(error)) from error
 
     timeout = config.get("timeout", 60)
     try:
@@ -457,6 +547,13 @@ async def _run_openrouter_batch(entries, model_name, config):
         batch_id = created.get("id")
         if not batch_id:
             raise ValueError("OpenRouter batch submission returned no id")
+        created["_promptpressure"] = {
+            "receipt_version": 1,
+            "base_model": base_model,
+            "batch_route": route,
+            "custom_ids": [str(entry.get("id", "unknown")) for entry in entries],
+            "request_sha256": _openrouter_request_digest(requests),
+        }
         _write_openrouter_batch_receipt(config, created)
         print(f"  openrouter batch submitted: {batch_id} ({len(requests)} requests, 50% off)")
     except Exception as error:
@@ -478,6 +575,7 @@ async def _poll_openrouter_batch(batch_endpoint, headers, batch_id, entries, con
     max_wait = config.get("batch_timeout", 86400)
     elapsed = 0.0
     batch = initial or {}
+    receipt_metadata = batch.get("_promptpressure")
 
     async with httpx.AsyncClient(timeout=config.get("timeout", 60)) as client:
         while True:
@@ -506,6 +604,8 @@ async def _poll_openrouter_batch(batch_endpoint, headers, batch_id, entries, con
                     )
                     response.raise_for_status()
                     batch = response.json()
+                    if receipt_metadata:
+                        batch["_promptpressure"] = receipt_metadata
                     break
                 except (httpx.HTTPError, OSError):
                     if attempt >= poll_retries:

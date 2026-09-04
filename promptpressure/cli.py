@@ -1178,6 +1178,11 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         realtime_entries = [e for e in prompts if should_use_realtime(e, model_name, config)]
         batch_entries = [e for e in prompts if not should_use_realtime(e, model_name, config)]
 
+        if config.get("openrouter_batch_resume_receipt") and not batch_entries:
+            raise RuntimeError(
+                "cannot resume OpenRouter batch: selected tier has no batch-eligible entries"
+            )
+
         if batch_entries:
             print(f"batch: {len(batch_entries)} entries via batch API")
             if realtime_entries:
@@ -1387,6 +1392,11 @@ async def main_async():
                         help="Seconds between turns in multi-turn sequences (default: 2.0)")
     parser.add_argument("--max-retries", type=int, default=3,
                         help="Max retries on rate limit (429/503) errors with exponential backoff (default: 3)")
+    parser.add_argument(
+        "--resume-openrouter-batch",
+        metavar="RECEIPT",
+        help="Resume one accepted OpenRouter batch receipt without resubmitting requests",
+    )
 
     # Plugin CLI commands
     subparsers = parser.add_subparsers(dest="command", help="Sub-commands")
@@ -1442,6 +1452,10 @@ async def main_async():
 
     if not args.multi_config:
         parser.error("--multi-config is required unless --schema or a subcommand is used")
+    if args.resume_openrouter_batch and len(args.multi_config) != 1:
+        parser.error("--resume-openrouter-batch requires exactly one config")
+    if args.resume_openrouter_batch and args.no_batch:
+        parser.error("--resume-openrouter-batch cannot be combined with --no-batch")
 
     loaded_configs = []
     for cfg_file in args.multi_config:
@@ -1455,6 +1469,16 @@ async def main_async():
             import sys
             sys.exit(1)
         config_dict = config.model_dump()
+        if args.resume_openrouter_batch:
+            if not (
+                config_dict.get("adapter") == "openrouter"
+                and config_dict.get("batch")
+                and config_dict.get("batch_route")
+            ):
+                parser.error(
+                    "--resume-openrouter-batch requires an OpenRouter batch config"
+                )
+            config_dict["openrouter_batch_resume_receipt"] = args.resume_openrouter_batch
         if tier_override:
             config_dict["tier"] = tier_override
         loaded_configs.append(config_dict)

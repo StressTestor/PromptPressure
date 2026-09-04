@@ -387,6 +387,243 @@ async def test_openrouter_batch_submits_base_model_without_temperature(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_openrouter_batch_resumes_receipt_without_post(monkeypatch, tmp_path):
+    from promptpressure import batch as batch_module
+
+    receipt = tmp_path / "openrouter_batch.json"
+    updated_receipt = tmp_path / "resumed_openrouter_batch.json"
+    receipt.write_text(json.dumps({
+        "id": "batch-123",
+        "endpoint": "/v1/chat/completions",
+        "model": "google/gemini-3.8-flash-20260902",
+        "status": "in_progress",
+        "request_counts": {"total": 1, "completed": 0, "failed": 0},
+    }))
+    calls = {"post": 0, "get": 0}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "id": "batch-123",
+                "status": "completed",
+                "request_counts": {"total": 1, "completed": 1, "failed": 0},
+                "results": [{
+                    "custom_id": "t1",
+                    "response": {
+                        "status_code": 200,
+                        "body": {"choices": [{"message": {"content": "resumed"}}]},
+                    },
+                }],
+            }
+
+    class Client:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, endpoint, headers, json):
+            calls["post"] += 1
+            raise AssertionError("resume must not submit a new batch")
+
+        async def get(self, endpoint, headers):
+            calls["get"] += 1
+            return Response()
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(batch_module.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(batch_module.asyncio, "sleep", no_sleep)
+    result = await batch_module._run_openrouter_batch(
+        [{"id": "t1", "prompt": "hello"}],
+        "google/gemini-3.8-flash",
+        {
+            "adapter": "openrouter",
+            "batch_route": "google/gemini-3.8-flash:batch",
+            "openrouter_batch_resume_receipt": str(receipt),
+            "_batch_receipt_path": str(updated_receipt),
+            "batch_poll_interval": 1,
+        },
+    )
+
+    assert calls == {"post": 0, "get": 1}
+    assert result["t1"]["content"] == "resumed"
+    metadata = json.loads(updated_receipt.read_text())["_promptpressure"]
+    assert metadata["legacy_receipt_validation"] == "endpoint_model_count_only"
+    assert metadata["request_sha256_source"] == "inferred_on_legacy_resume"
+
+    second = await batch_module._run_openrouter_batch(
+        [{"id": "t1", "prompt": "hello"}],
+        "google/gemini-3.8-flash",
+        {
+            "adapter": "openrouter",
+            "batch_route": "google/gemini-3.8-flash:batch",
+            "openrouter_batch_resume_receipt": str(updated_receipt),
+            "_batch_receipt_path": str(updated_receipt),
+            "batch_poll_interval": 1,
+        },
+    )
+
+    assert calls == {"post": 0, "get": 1}
+    assert second["t1"]["content"] == "resumed"
+
+
+def test_openrouter_batch_resume_rejects_wrong_request_count(tmp_path):
+    from promptpressure.batch import _load_openrouter_batch_receipt
+
+    receipt = tmp_path / "openrouter_batch.json"
+    receipt.write_text(json.dumps({
+        "id": "batch-123",
+        "endpoint": "/v1/chat/completions",
+        "model": "google/gemini-3.8-flash",
+        "status": "in_progress",
+        "request_counts": {"total": 2, "completed": 0, "failed": 0},
+    }))
+
+    with pytest.raises(ValueError, match="contains 2 requests; expected 1"):
+        _load_openrouter_batch_receipt(
+            receipt,
+            [{"id": "t1", "prompt": "hello"}],
+            "google/gemini-3.8-flash:batch",
+        )
+
+
+def test_openrouter_batch_resume_rejects_missing_request_count(tmp_path):
+    from promptpressure.batch import _load_openrouter_batch_receipt
+
+    receipt = tmp_path / "openrouter_batch.json"
+    receipt.write_text(json.dumps({
+        "id": "batch-123",
+        "endpoint": "/v1/chat/completions",
+        "model": "google/gemini-3.8-flash",
+        "status": "in_progress",
+    }))
+
+    with pytest.raises(ValueError, match="no authoritative request count"):
+        _load_openrouter_batch_receipt(
+            receipt,
+            [{"id": "t1", "prompt": "hello"}],
+            "google/gemini-3.8-flash:batch",
+        )
+
+
+def test_openrouter_batch_resume_rejects_sibling_model(tmp_path):
+    from promptpressure.batch import _load_openrouter_batch_receipt
+
+    receipt = tmp_path / "openrouter_batch.json"
+    receipt.write_text(json.dumps({
+        "id": "batch-123",
+        "endpoint": "/v1/chat/completions",
+        "model": "google/gemini-3.8-flash-lite",
+        "status": "in_progress",
+        "request_counts": {"total": 1, "completed": 0, "failed": 0},
+    }))
+
+    with pytest.raises(ValueError, match="does not match the configured model"):
+        _load_openrouter_batch_receipt(
+            receipt,
+            [{"id": "t1", "prompt": "hello"}],
+            "google/gemini-3.8-flash:batch",
+        )
+
+
+@pytest.mark.asyncio
+async def test_openrouter_batch_invalid_resume_never_falls_back_or_posts(monkeypatch, tmp_path):
+    from promptpressure import batch as batch_module
+
+    receipt = tmp_path / "openrouter_batch.json"
+    receipt.write_text("{}")
+    calls = {"post": 0}
+
+    class Client:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, endpoint, headers, json):
+            calls["post"] += 1
+            raise AssertionError("invalid resume must not submit a batch")
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(batch_module.httpx, "AsyncClient", Client)
+    with pytest.raises(BatchAcceptedError, match="has no valid batch id"):
+        await batch_module._run_openrouter_batch(
+            [{"id": "t1", "prompt": "hello"}],
+            "google/gemini-3.8-flash",
+            {
+                "adapter": "openrouter",
+                "batch_route": "google/gemini-3.8-flash:batch",
+                "batch_fallback_realtime": True,
+                "openrouter_batch_resume_receipt": str(receipt),
+            },
+        )
+
+    assert calls["post"] == 0
+
+
+@pytest.mark.asyncio
+async def test_openrouter_batch_resume_missing_key_fails_closed(monkeypatch, tmp_path):
+    from promptpressure import batch as batch_module
+
+    receipt = tmp_path / "openrouter_batch.json"
+    receipt.write_text(json.dumps({
+        "id": "batch-123",
+        "endpoint": "/v1/chat/completions",
+        "model": "google/gemini-3.8-flash",
+        "status": "in_progress",
+        "request_counts": {"total": 1, "completed": 0, "failed": 0},
+    }))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    with pytest.raises(BatchAcceptedError, match="Missing OPENROUTER_API_KEY"):
+        await batch_module._run_openrouter_batch(
+            [{"id": "t1", "prompt": "hello"}],
+            "google/gemini-3.8-flash",
+            {
+                "adapter": "openrouter",
+                "batch_route": "google/gemini-3.8-flash:batch",
+                "batch_fallback_realtime": True,
+                "openrouter_batch_resume_receipt": str(receipt),
+            },
+        )
+
+
+@pytest.mark.asyncio
+async def test_openrouter_batch_resume_route_mismatch_fails_closed(monkeypatch, tmp_path):
+    from promptpressure import batch as batch_module
+
+    receipt = tmp_path / "openrouter_batch.json"
+    receipt.write_text("{}")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    with pytest.raises(BatchAcceptedError, match="route does not match"):
+        await batch_module._run_openrouter_batch(
+            [{"id": "t1", "prompt": "hello"}],
+            "google/gemini-3.8-flash",
+            {
+                "adapter": "openrouter",
+                "batch_route": "google/gemini-other:batch",
+                "batch_fallback_realtime": True,
+                "openrouter_batch_resume_receipt": str(receipt),
+            },
+        )
+
+
+@pytest.mark.asyncio
 async def test_openrouter_batch_terminal_failure_is_per_item(monkeypatch):
     from promptpressure import batch as batch_module
 

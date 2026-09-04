@@ -404,6 +404,15 @@ entries that always use real-time regardless of flags:
 
 OpenRouter retains batch inputs and results for 30 days. The run directory stores `openrouter_batch.json` as a durable submission/status receipt. Set `batch_fallback_realtime: false` when price and route identity must fail closed.
 
+If polling is interrupted after acceptance, resume the exact provider job without
+submitting a duplicate:
+
+```bash
+promptpressure --multi-config configs/config_openrouter_gemini_3_8_flash_batch.yaml \
+  --tier full \
+  --resume-openrouter-batch outputs/<run>/openrouter_batch.json
+```
+
 cost tracking: litellm responses include token usage. the eval runner computes per-model cost via `litellm.completion_cost()` and saves to `outputs/<timestamp>/cost.json`.
 
 ```json
