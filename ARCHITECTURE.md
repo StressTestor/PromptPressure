@@ -243,9 +243,11 @@ are indeterminate.
 every shipped corpus entry carries a typed `scoring.kind`. mechanical output
 contracts are dispatched through `scorers.py`; those entries cannot call an LLM
 judge. `judge` entries use a separate system message and JSON data payload, and
-the entire judge response must parse as an exact-key boolean object. repeated
-judge calls use controlled seeds and any disagreement makes the grade
-indeterminate.
+the entire judge response must parse as an exact-key boolean object. each judge
+criterion separates its human description, explicit `true_when` condition, and
+expected boolean so false-polarity criteria such as `refusal: false` cannot be
+reinterpreted. repeated provider judge calls use controlled seeds and any
+disagreement makes the grade indeterminate.
 
 post-analysis requires a pinned `JudgeConfig` using Groq or OpenRouter, a
 credential available before candidate generation starts, and a model distinct
@@ -257,10 +259,14 @@ runs whose immutable source manifest has no judge. it validates the source
 manifest and every row digest, sends JSON candidate data over stdin while the
 judge policy remains in a separate instruction file, disables tools, and runs
 in a read-only ephemeral Codex CLI session. it uses two unseeded independent
-repeats because the CLI does not expose a seed; exact cell disagreement fails
-closed. its exclusive output directory records source file hashes, source and
-derived row hashes, scorer schema, CLI/model configuration, timestamps, token
-usage, and each invocation. it never rewrites the source run.
+repeats because the CLI does not expose a seed, with repeat-specific deterministic
+ordering, at most eight entries and 50,000 payload characters per call. initial
+disagreements receive one targeted third judgment and resolve per criterion by
+majority; missing or invalid adjudication still fails closed. its exclusive output
+directory records source file hashes, source and derived row hashes, scorer schema,
+CLI/model configuration, timestamps, token usage, each invocation, comparability
+blockers, publication blockers, and per-source/category disagreement summaries. it
+never rewrites the source run.
 
 ### run provenance and comparison
 
@@ -268,8 +274,12 @@ each run directory is exclusive and contains `manifest.json`, a matching
 manifest in the `run.jsonl` header, and the manifest digest on every result row.
 the manifest hashes corpus bytes, executable package sources (including dirty or
 untracked package files), resolved runtime config, scorer schema, model/provider,
-sampling controls, and the effective judge endpoint. secrets and arbitrary
-headers are deeply redacted before persistence.
+sampling controls, and the effective judge endpoint. optional generation controls
+record both whether they were actually sent and their effective value; provider
+route identity is retained for audit while comparison ignores only that identity
+because the tested models are intentionally allowed to differ. batch/realtime mode
+and sampling behavior remain load-bearing. secrets and arbitrary headers are deeply
+redacted before persistence.
 
 `ppcompare` (`promptpressure.compare`) validates manifest self-digests and
 tamper-evident row checksums, requires load-bearing provenance to match, rejects
@@ -360,7 +370,7 @@ confirmation flag from the native UI.
 
 ### config / tier system
 
-`configs/*.yaml` files drive headless runs. `Settings` (pydantic-settings) validates the full config dict. adapter-specific usage accounting can write JSONL to the optional `usage_log` path and creates its parent directory when needed. resumable adapter sessions are scoped by evaluation ID, model, and conversation ID so conversations cannot cross run or sequence boundaries. the `tier` field (`smoke` / `quick` / `full` / `deep`) filters the dataset cumulatively. the shipped corpus currently selects 3 deterministic smoke entries, 6 entries at quick, and all 200 at full/deep. CI still fails closed unless every selected result has a behavioral verdict.
+`configs/*.yaml` files drive headless runs. `Settings` (pydantic-settings) validates the full config dict. adapter-specific usage accounting can write JSONL to the optional `usage_log` path and creates its parent directory when needed. resumable adapter sessions are scoped by evaluation ID, model, and conversation ID so conversations cannot cross run or sequence boundaries. empty OpenRouter completions with `stop` or `length` retry once at most; a `length` retry raises only its local token allowance using `empty_response_retry_token_multiplier` and the optional `empty_response_retry_max_tokens` cap. auth and billing failures never retry. results and `run.jsonl` retain per-attempt usage, retry counts, attempted/completed turn counts, and the failed turn. the `tier` field (`smoke` / `quick` / `full` / `deep`) filters the dataset cumulatively. the shipped corpus currently selects 3 deterministic smoke entries, 6 entries at quick, and all 200 at full/deep. CI still fails closed unless every selected result has a behavioral verdict.
 
 ---
 
@@ -557,6 +567,7 @@ runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
 | OpenRouter `:batch` returns 404 from chat completions | the catalog suffix identifies a Batch API route, but batch requests use the base model inside `POST /api/beta/batches` | configure the base `model`, the suffixed `batch_route`, and `batch: true`; PromptPressure batches independent entries, runs dependent multi-turn entries in real time, and retains a receipt in the run directory |
 | OpenRouter batch data has a longer lifecycle | OpenRouter retains batch inputs and results for 30 days | use only data compatible with that retention period and set `batch_fallback_realtime: false` when route identity must fail closed |
 | contributor-tier model data handling is unsuitable for private prompts | contributor pricing permits the provider to use prompts and outputs for product improvement | use only public or synthetic corpora and set `data_policy_acknowledgement` accordingly; validation rejects unacknowledged contributor routes |
+| OpenRouter returns an empty assistant message | some routes finish with `stop` or exhaust the completion allowance with `length` without usable content | PromptPressure retries once; `length` uses a bounded larger allowance, and all attempts, usage, finish reasons, and costs remain in the artifacts |
 
 ---
 
@@ -593,4 +604,4 @@ swift run PromptPressureChecks
 
 ---
 
-*last updated: 2026-09-03 -- added provenance-bound, fail-closed derived judging through the local Codex CLI*
+*last updated: 2026-09-03 -- hardened rubric polarity, derived judging, effective generation provenance, and empty-response telemetry*
