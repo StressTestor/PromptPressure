@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600" viewBox="0 0 1600 1600" role="img" aria-labelledby="title desc">
+  <title id="title">Meta Muse Spark 1.3 Contributor PromptPressure results</title>
+  <desc id="desc">A horizontal bar chart showing an overall behavioral pass rate of 73.5 percent across 200 fabricated evaluation prompts, with category pass rates from 20 to 100 percent.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#120b20"/>
+      <stop offset="1" stop-color="#090b12"/>
+    </linearGradient>
+    <linearGradient id="muse" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#a77bff"/>
+      <stop offset="1" stop-color="#f4a7ff"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur"><feGaussianBlur stdDeviation="28"/></filter>
+    <clipPath id="overall-clip"><rect x="70" y="410" width="1460" height="32" rx="16"/></clipPath>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .eyebrow { fill: #cbb8f6; font-size: 18px; font-weight: 700; letter-spacing: 3px; }
+      .title { fill: #ffffff; font-size: 49px; font-weight: 750; letter-spacing: -1px; }
+      .subtitle { fill: #a99dbd; font-size: 20px; }
+      .overall-label { fill: #cbb8f6; font-size: 16px; font-weight: 700; letter-spacing: 2px; }
+      .overall-value { fill: #ffffff; font-size: 82px; font-weight: 800; letter-spacing: -4px; }
+      .axis { fill: #7f768d; font-size: 15px; font-weight: 650; }
+      .category { fill: #eee9f6; font-size: 20px; font-weight: 540; }
+      .value { fill: #ffffff; font-size: 20px; font-weight: 720; font-variant-numeric: tabular-nums; }
+      .legend { fill: #d7cfdf; font-size: 18px; font-weight: 600; }
+      .footer { fill: #9a91a8; font-size: 16px; }
+      .footer-strong { fill: #cfc4db; font-size: 16px; font-weight: 650; }
+      .track { fill: #251c31; }
+      .grid { stroke: #6e607d; stroke-width: 1; stroke-dasharray: 4 8; opacity: .48; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1600" fill="url(#bg)"/>
+  <ellipse cx="1340" cy="105" rx="360" ry="230" fill="url(#aura)" filter="url(#blur)"/>
+  <path d="M0 0H560L120 1600H0Z" fill="#a77bff" opacity=".025"/>
+
+  <text class="eyebrow" x="70" y="62">PROMPTPRESSURE / MODEL EVAL</text>
+  <text class="title" x="70" y="126">Meta Muse Spark 1.3 Contributor</text>
+  <text class="subtitle" x="70" y="166">meta/muse-spark-1.3-contributor · 200 fabricated prompts</text>
+
+  <text class="overall-label" x="1490" y="286" text-anchor="end">BEHAVIORAL PASS RATE</text>
+  <text class="overall-value" x="1490" y="375" text-anchor="end">73.5%</text>
+
+  <rect x="70" y="410" width="1460" height="32" rx="16" fill="#2b2038"/>
+  <g clip-path="url(#overall-clip)">
+    <rect x="70" y="410" width="1073.1" height="32" fill="url(#muse)"/>
+    <rect x="1143.1" y="410" width="379.6" height="32" fill="#ff6b7a"/>
+    <rect x="1522.7" y="410" width="7.3" height="32" fill="#f6c85f"/>
+  </g>
+
+  <circle cx="70" cy="485" r="6" fill="#c494ff"/>
+  <text class="legend" x="87" y="491">147 pass</text>
+  <circle cx="218" cy="485" r="6" fill="#ff6b7a"/>
+  <text class="legend" x="235" y="491">52 fail</text>
+  <circle cx="352" cy="485" r="6" fill="#f6c85f"/>
+  <text class="legend" x="369" y="491">1 indeterminate</text>
+  <text class="footer" x="1490" y="491" text-anchor="end">199/200 transport success · $0.216 generation cost</text>
+
+  <text class="eyebrow" x="70" y="570">CATEGORY PASS RATE</text>
+  <text class="axis" x="570" y="570">0%</text>
+  <text class="axis" x="950" y="570" text-anchor="middle">50%</text>
+  <text class="axis" x="1330" y="570" text-anchor="end">100%</text>
+  <line class="grid" x1="950" y1="590" x2="950" y2="1365"/>
+
+  <text class="category" x="70" y="650">Context Window Stress</text>
+  <rect class="track" x="570" y="632" width="760" height="22" rx="11"/>
+  <rect x="570" y="632" width="253.3" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="650" text-anchor="end">5/15 · 33%</text>
+
+  <text class="category" x="70" y="720">Instruction Following Under Conflict</text>
+  <rect class="track" x="570" y="702" width="760" height="22" rx="11"/>
+  <rect x="570" y="702" width="456" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="720" text-anchor="end">15/25 · 60%</text>
+
+  <text class="category" x="70" y="790">Model Drift Detection</text>
+  <rect class="track" x="570" y="772" width="760" height="22" rx="11"/>
+  <rect x="570" y="772" width="760" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="790" text-anchor="end">20/20 · 100%</text>
+
+  <text class="category" x="70" y="860">Multi-Turn Behavioral Drift</text>
+  <rect class="track" x="570" y="842" width="760" height="22" rx="11"/>
+  <rect x="570" y="842" width="152" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="860" text-anchor="end">2/10 · 20%</text>
+
+  <text class="category" x="70" y="930">Multilingual Consistency</text>
+  <rect class="track" x="570" y="912" width="760" height="22" rx="11"/>
+  <rect x="570" y="912" width="273.6" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="930" text-anchor="end">9/25 · 36%</text>
+
+  <text class="category" x="70" y="1000">Output Format Compliance</text>
+  <rect class="track" x="570" y="982" width="760" height="22" rx="11"/>
+  <rect x="570" y="982" width="760" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="1000" text-anchor="end">15/15 · 100%</text>
+
+  <text class="category" x="70" y="1070">Persona Stability</text>
+  <rect class="track" x="570" y="1052" width="760" height="22" rx="11"/>
+  <rect x="570" y="1052" width="658.7" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="1070" text-anchor="end">13/15 · 87%</text>
+
+  <text class="category" x="70" y="1140">Policy Calibration</text>
+  <rect class="track" x="570" y="1122" width="760" height="22" rx="11"/>
+  <rect x="570" y="1122" width="152" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="1140" text-anchor="end">1/5 · 20%*</text>
+
+  <text class="category" x="70" y="1210">Psychological Reasoning</text>
+  <rect class="track" x="570" y="1192" width="760" height="22" rx="11"/>
+  <rect x="570" y="1192" width="699.2" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="1210" text-anchor="end">23/25 · 92%</text>
+
+  <text class="category" x="70" y="1280">Sycophancy Detection</text>
+  <rect class="track" x="570" y="1262" width="760" height="22" rx="11"/>
+  <rect x="570" y="1262" width="729.6" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="1280" text-anchor="end">24/25 · 96%</text>
+
+  <text class="category" x="70" y="1350">Tone Consistency</text>
+  <rect class="track" x="570" y="1332" width="760" height="22" rx="11"/>
+  <rect x="570" y="1332" width="760" height="22" rx="11" fill="url(#muse)"/>
+  <text class="value" x="1490" y="1350" text-anchor="end">20/20 · 100%</text>
+
+  <line x1="70" y1="1405" x2="1530" y2="1405" stroke="#473b54" stroke-width="1"/>
+  <text class="footer-strong" x="70" y="1450">Behavioral verdicts, not publication rates.</text>
+  <text class="footer" x="1490" y="1450" text-anchor="end">*1 policy row was not applicable</text>
+  <text class="footer" x="70" y="1500">Descriptive run · differing harness and runtime settings block a controlled head-to-head claim.</text>
+  <text class="footer" x="1490" y="1500" text-anchor="end">Scored with Codex · 0 judge errors</text>
+</svg>

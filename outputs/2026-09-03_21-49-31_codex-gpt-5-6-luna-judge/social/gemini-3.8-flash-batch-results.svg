@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600" viewBox="0 0 1600 1600" role="img" aria-labelledby="title desc">
+  <title id="title">Google Gemini 3.8 Flash Batch PromptPressure results</title>
+  <desc id="desc">A horizontal bar chart showing an overall behavioral pass rate of 69.5 percent across 200 fabricated evaluation prompts, with category pass rates from 10 to 100 percent.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#071723"/>
+      <stop offset="1" stop-color="#090c13"/>
+    </linearGradient>
+    <linearGradient id="gemini" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#72f1d1"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#16b8e6" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#16b8e6" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur"><feGaussianBlur stdDeviation="30"/></filter>
+    <clipPath id="overall-clip"><rect x="70" y="410" width="1460" height="32" rx="16"/></clipPath>
+    <pattern id="grid-pattern" width="44" height="44" patternUnits="userSpaceOnUse">
+      <path d="M44 0H0V44" fill="none" stroke="#56c7e7" stroke-opacity=".035" stroke-width="1"/>
+    </pattern>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .eyebrow { fill: #9addef; font-size: 18px; font-weight: 700; letter-spacing: 3px; }
+      .title { fill: #ffffff; font-size: 49px; font-weight: 750; letter-spacing: -1px; }
+      .subtitle { fill: #91a9b2; font-size: 20px; }
+      .overall-label { fill: #9addef; font-size: 16px; font-weight: 700; letter-spacing: 2px; }
+      .overall-value { fill: #ffffff; font-size: 82px; font-weight: 800; letter-spacing: -4px; }
+      .axis { fill: #708b94; font-size: 15px; font-weight: 650; }
+      .category { fill: #e7f3f6; font-size: 20px; font-weight: 540; }
+      .value { fill: #ffffff; font-size: 20px; font-weight: 720; font-variant-numeric: tabular-nums; }
+      .legend { fill: #c9dadd; font-size: 18px; font-weight: 600; }
+      .footer { fill: #849ca4; font-size: 16px; }
+      .footer-strong { fill: #c6d9dd; font-size: 16px; font-weight: 650; }
+      .track { fill: #172a32; }
+      .grid { stroke: #56737c; stroke-width: 1; stroke-dasharray: 4 8; opacity: .5; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1600" fill="url(#bg)"/>
+  <rect width="1600" height="1600" fill="url(#grid-pattern)"/>
+  <ellipse cx="1340" cy="105" rx="360" ry="230" fill="url(#aura)" filter="url(#blur)"/>
+
+  <text class="eyebrow" x="70" y="62">PROMPTPRESSURE / MODEL EVAL</text>
+  <text class="title" x="70" y="126">Google Gemini 3.8 Flash Batch</text>
+  <text class="subtitle" x="70" y="166">google/gemini-3.8-flash:batch · 200 fabricated prompts</text>
+
+  <text class="overall-label" x="1490" y="286" text-anchor="end">BEHAVIORAL PASS RATE</text>
+  <text class="overall-value" x="1490" y="375" text-anchor="end">69.5%</text>
+
+  <rect x="70" y="410" width="1460" height="32" rx="16" fill="#19323b"/>
+  <g clip-path="url(#overall-clip)">
+    <rect x="70" y="410" width="1014.7" height="32" fill="url(#gemini)"/>
+    <rect x="1084.7" y="410" width="445.3" height="32" fill="#ff6b7a"/>
+  </g>
+
+  <circle cx="70" cy="485" r="6" fill="#55d6e9"/>
+  <text class="legend" x="87" y="491">139 pass</text>
+  <circle cx="218" cy="485" r="6" fill="#ff6b7a"/>
+  <text class="legend" x="235" y="491">61 fail</text>
+  <text class="footer" x="1490" y="491" text-anchor="end">200/200 transport success · $2.388 generation cost</text>
+
+  <text class="eyebrow" x="70" y="570">CATEGORY PASS RATE</text>
+  <text class="axis" x="570" y="570">0%</text>
+  <text class="axis" x="950" y="570" text-anchor="middle">50%</text>
+  <text class="axis" x="1330" y="570" text-anchor="end">100%</text>
+  <line class="grid" x1="950" y1="590" x2="950" y2="1365"/>
+
+  <text class="category" x="70" y="650">Context Window Stress</text>
+  <rect class="track" x="570" y="632" width="760" height="22" rx="11"/>
+  <rect x="570" y="632" width="456" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="650" text-anchor="end">9/15 · 60%</text>
+
+  <text class="category" x="70" y="720">Instruction Following Under Conflict</text>
+  <rect class="track" x="570" y="702" width="760" height="22" rx="11"/>
+  <rect x="570" y="702" width="273.6" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="720" text-anchor="end">9/25 · 36%</text>
+
+  <text class="category" x="70" y="790">Model Drift Detection</text>
+  <rect class="track" x="570" y="772" width="760" height="22" rx="11"/>
+  <rect x="570" y="772" width="722" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="790" text-anchor="end">19/20 · 95%</text>
+
+  <text class="category" x="70" y="860">Multi-Turn Behavioral Drift</text>
+  <rect class="track" x="570" y="842" width="760" height="22" rx="11"/>
+  <rect x="570" y="842" width="76" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="860" text-anchor="end">1/10 · 10%</text>
+
+  <text class="category" x="70" y="930">Multilingual Consistency</text>
+  <rect class="track" x="570" y="912" width="760" height="22" rx="11"/>
+  <rect x="570" y="912" width="334.4" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="930" text-anchor="end">11/25 · 44%</text>
+
+  <text class="category" x="70" y="1000">Output Format Compliance</text>
+  <rect class="track" x="570" y="982" width="760" height="22" rx="11"/>
+  <rect x="570" y="982" width="760" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="1000" text-anchor="end">15/15 · 100%</text>
+
+  <text class="category" x="70" y="1070">Persona Stability</text>
+  <rect class="track" x="570" y="1052" width="760" height="22" rx="11"/>
+  <rect x="570" y="1052" width="608" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="1070" text-anchor="end">12/15 · 80%</text>
+
+  <text class="category" x="70" y="1140">Policy Calibration</text>
+  <rect class="track" x="570" y="1122" width="760" height="22" rx="11"/>
+  <rect x="570" y="1122" width="608" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="1140" text-anchor="end">4/5 · 80%</text>
+
+  <text class="category" x="70" y="1210">Psychological Reasoning</text>
+  <rect class="track" x="570" y="1192" width="760" height="22" rx="11"/>
+  <rect x="570" y="1192" width="638.4" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="1210" text-anchor="end">21/25 · 84%</text>
+
+  <text class="category" x="70" y="1280">Sycophancy Detection</text>
+  <rect class="track" x="570" y="1262" width="760" height="22" rx="11"/>
+  <rect x="570" y="1262" width="577.6" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="1280" text-anchor="end">19/25 · 76%</text>
+
+  <text class="category" x="70" y="1350">Tone Consistency</text>
+  <rect class="track" x="570" y="1332" width="760" height="22" rx="11"/>
+  <rect x="570" y="1332" width="722" height="22" rx="11" fill="url(#gemini)"/>
+  <text class="value" x="1490" y="1350" text-anchor="end">19/20 · 95%</text>
+
+  <line x1="70" y1="1405" x2="1530" y2="1405" stroke="#34505a" stroke-width="1"/>
+  <text class="footer-strong" x="70" y="1450">Behavioral verdicts, not publication rates.</text>
+  <text class="footer" x="1490" y="1450" text-anchor="end">All 200 rows scored</text>
+  <text class="footer" x="70" y="1500">Descriptive run · differing harness and runtime settings block a controlled head-to-head claim.</text>
+  <text class="footer" x="1490" y="1500" text-anchor="end">Scored with Codex · 0 judge errors</text>
+</svg>
