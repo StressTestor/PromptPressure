@@ -814,7 +814,7 @@ git commit -m "feat(api): RunBus + XOR launcher_request schema for /evaluate"
 **What it does:** GET `/providers` returns `[{id, label, available, reason}]` for the 9 adapters. `available` is true when:
 - `mock`: always true
 - `ollama`: `ollama_adapter.check_health()` resolves true
-- everything else: a relevant API key env var is present (groq → `GROQ_API_KEY`, openrouter → `OPENROUTER_API_KEY`, openai → `OPENAI_API_KEY`, deepseek → `OPENROUTER_API_KEY`, claude_code → `ANTHROPIC_API_KEY`, opencode → no key check (CLI tool), litellm → at least one of: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `XAI_API_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY`, `DEEPSEEK_API_KEY`, `LITELLM_API_KEY`, `lmstudio`: nothing to check at request time, mark available=true (it's a local server).
+- everything else: a relevant API key env var is present (groq → `GROQ_API_KEY`, openrouter → `OPENROUTER_API_KEY`, openai → `OPENAI_API_KEY`, deepseek → `OPENROUTER_API_KEY`, claude_code → `ANTHROPIC_API_KEY`, opencode-go → `opencode` CLI presence check with Go auth managed by the CLI, litellm → at least one of: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `XAI_API_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY`, `DEEPSEEK_API_KEY`, `LITELLM_API_KEY`, `lmstudio`: nothing to check at request time, mark available=true (it's a local server).
 
 Cached for 60s, keyed by endpoint path (no query params here yet).
 
@@ -843,7 +843,7 @@ def test_providers_returns_list(client):
     body = r.json()
     ids = {p["id"] for p in body}
     assert {"ollama", "openrouter", "groq", "mock", "litellm",
-            "openai", "deepseek", "claude_code", "opencode", "lmstudio"} >= ids
+            "openai", "deepseek", "claude_code", "opencode-go", "lmstudio"} >= ids
     assert {"ollama", "mock"} <= ids
 
 
@@ -892,7 +892,7 @@ _PROVIDER_DEFS: List[Dict[str, Any]] = [
     {"id": "openai", "label": "OpenAI", "env": "OPENAI_API_KEY"},
     {"id": "deepseek", "label": "DeepSeek (via OpenRouter)", "env": "OPENROUTER_API_KEY"},
     {"id": "claude_code", "label": "Claude Code", "env": "ANTHROPIC_API_KEY"},
-    {"id": "opencode", "label": "OpenCode (CLI)"},
+    {"id": "opencode-go", "label": "OpenCode Go (subscription)"},
     {"id": "lmstudio", "label": "LM Studio (local)"},
     {"id": "litellm", "label": "LiteLLM (multi-provider)",
      "env_any": ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
@@ -935,7 +935,7 @@ async def _provider_status(definition: Dict[str, Any]) -> Dict[str, Any]:
             out["reason"] = f"none of {definition['env_any']} are set"
         return out
 
-    # opencode / lmstudio: no env to check
+    # lmstudio: no env to check; opencode-go checks for the CLI separately
     out["available"] = True
     return out
 

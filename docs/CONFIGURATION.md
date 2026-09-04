@@ -6,7 +6,7 @@ configs are YAML files in `configs/`. pass one or more to the CLI with `--multi-
 
 | setting | type | required | what it does |
 |---------|------|----------|--------------|
-| `adapter` | string | yes | which adapter to use: `openrouter`, `groq`, `ollama`, `lmstudio`, `mock`, `claude-code`, `opencode-zen`, `deepseek-r1` |
+| `adapter` | string | yes | which adapter to use: `openrouter`, `groq`, `ollama`, `lmstudio`, `mock`, `claude-code`, `opencode-go`, `deepseek-r1` |
 | `model` | string | yes | model identifier for the provider API |
 | `model_name` | string | yes | display name for reports |
 | `dataset` | string | yes | path to the eval dataset JSON |
@@ -39,7 +39,9 @@ set these in `.env` (gitignored). don't put keys in config files you commit.
 - `OPENROUTER_API_KEY`
 - `OPENAI_API_KEY`
 
-CLI adapters (claude-code, opencode-zen) don't need API keys.
+CLI adapters do not read provider keys from PromptPressure. Claude Code uses its
+signed-in CLI session. OpenCode Go must first be connected in OpenCode with
+`/connect`, then configured with an explicit `opencode-go/...` model id.
 
 ## example
 

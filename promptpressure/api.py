@@ -5,6 +5,7 @@ import logging
 import os
 import hmac
 import hashlib
+import shutil
 import time
 import sys
 from datetime import datetime, timezone
@@ -67,7 +68,7 @@ _PROVIDER_DEFS: List[Dict[str, Any]] = [
     {"id": "deepseek", "label": "DeepSeek R1 (via OpenRouter)", "env": "OPENROUTER_API_KEY",
      "models": ["deepseek/deepseek-r1"]},
     {"id": "claude_code", "label": "Claude Code", "env": "ANTHROPIC_API_KEY"},
-    {"id": "opencode", "label": "OpenCode (CLI)"},
+    {"id": "opencode-go", "label": "OpenCode Go (subscription)"},
     {"id": "lmstudio", "label": "LM Studio (local)"},
     {"id": "litellm", "label": "LiteLLM (multi-provider)",
      "env_any": ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
@@ -86,7 +87,10 @@ PROVIDER_REMEDIATION_HINTS: dict[str, str] = {
     "deepseek_native": "Set DEEPSEEK_API_KEY in your environment.",
     "deepseek": "Set OPENROUTER_API_KEY in your environment (DeepSeek R1 routes via OpenRouter).",
     "claude_code": "Set ANTHROPIC_API_KEY in your environment.",
-    "opencode": "Install the opencode CLI and ensure it is on your PATH.",
+    "opencode-go": (
+        "Install the OpenCode CLI, use /connect to authenticate OpenCode Go, "
+        "and ensure opencode is on your PATH."
+    ),
     "lmstudio": "Start LM Studio and enable the local server (default: http://localhost:1234).",
     "litellm": "Set at least one provider API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, etc.).",
     "mock": "No configuration required — mock provider is always available.",
@@ -1037,7 +1041,13 @@ async def _provider_status(definition: Dict[str, Any]) -> Dict[str, Any]:
             out["reason"] = f"none of {definition['env_any']} are set"
         return out
 
-    # opencode / lmstudio: no env to check
+    if pid == "opencode-go":
+        out["available"] = shutil.which("opencode") is not None
+        if not out["available"]:
+            out["reason"] = "opencode CLI not found on PATH"
+        return out
+
+    # lmstudio: no env to check
     out["available"] = True
     return out
 

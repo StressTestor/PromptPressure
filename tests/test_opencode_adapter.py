@@ -1,107 +1,242 @@
-"""Tests for the OpenCode CLI adapter."""
+"""Tests for the dedicated OpenCode Go CLI adapter."""
+
+from unittest.mock import AsyncMock, patch
+
 import pytest
-from unittest.mock import patch, AsyncMock
+
+
+GO_MODEL = "opencode-go/glm-5.3-flash"
+
+
+def _process(stdout: bytes, stderr: bytes = b"", returncode: int = 0) -> AsyncMock:
+    process = AsyncMock()
+    process.communicate.return_value = (stdout, stderr)
+    process.returncode = returncode
+    return process
+
+
+@pytest.fixture(autouse=True)
+def clear_session_cache():
+    from promptpressure.adapters import opencode_go_adapter
+
+    opencode_go_adapter._session_cache.clear()
+    yield
+    opencode_go_adapter._session_cache.clear()
 
 
 @pytest.mark.asyncio
-async def test_single_turn():
-    """Single-turn prompt sends opencode run with correct args and parses JSON events."""
-    from promptpressure.adapters.opencode_adapter import generate_response
+async def test_single_turn_uses_exact_go_model_and_pure_mode():
+    from promptpressure.adapters.opencode_go_adapter import generate_response
 
     json_output = (
-        '{"type":"text","timestamp":1,"sessionID":"s1","part":{"type":"text","text":"Hello from OpenCode"}}\n'
-        '{"type":"step_finish","timestamp":2,"sessionID":"s1","part":{"type":"step-finish"}}\n'
+        '{"type":"text","sessionID":"session-1",'
+        '"part":{"type":"text","text":"Hello from Go"}}\n'
+        '{"type":"step_finish","sessionID":"session-1",'
+        '"part":{"type":"step-finish"}}\n'
     )
-    mock_proc = AsyncMock()
-    mock_proc.communicate.return_value = (json_output.encode(), b"")
-    mock_proc.returncode = 0
+    process = _process(json_output.encode())
 
-    with patch("shutil.which", return_value="/usr/bin/opencode"), \
-         patch("asyncio.create_subprocess_exec", return_value=mock_proc) as mock_exec:
-        result = await generate_response("Say hello", config={})
+    with patch("shutil.which", return_value="/usr/bin/opencode"), patch(
+        "asyncio.create_subprocess_exec", return_value=process
+    ) as mock_exec:
+        result = await generate_response(
+            "Say hello",
+            model_name=GO_MODEL,
+            config={"_evaluation_id": "eval-1", "_conversation_id": "item-1"},
+            messages=[{"role": "user", "content": "Say hello"}],
+        )
 
-    assert result == "Hello from OpenCode"
-    args = mock_exec.call_args[0]
-    assert args[0] == "opencode"
-    assert args[1] == "run"
-    assert "Say hello" in args
+    assert result == "Hello from Go"
+    args = mock_exec.call_args.args
+    assert args[:3] == ("opencode", "run", "Say hello")
+    assert ("-m", GO_MODEL) == args[args.index("-m") : args.index("-m") + 2]
     assert "--format" in args
     assert "json" in args
+    assert "--pure" in args
+    assert "--continue" not in args
+    assert "--session" not in args
 
 
 @pytest.mark.asyncio
-async def test_model_flag():
-    """Model name should be passed via -m."""
-    from promptpressure.adapters.opencode_adapter import generate_response
+async def test_model_is_required():
+    from promptpressure.adapters.opencode_go_adapter import generate_response
 
-    mock_proc = AsyncMock()
-    mock_proc.communicate.return_value = (b"response", b"")
-    mock_proc.returncode = 0
-
-    with patch("shutil.which", return_value="/usr/bin/opencode"), \
-         patch("asyncio.create_subprocess_exec", return_value=mock_proc) as mock_exec:
-        await generate_response("test", model_name="opencode/mimo-v2-omni-free", config={})
-
-    args = mock_exec.call_args[0]
-    assert "-m" in args
-    assert "opencode/mimo-v2-omni-free" in args
+    with pytest.raises(ValueError, match="explicit OpenCode Go model"):
+        await generate_response("test", config={})
 
 
 @pytest.mark.asyncio
-async def test_multi_turn_continuation():
-    """Subsequent turns should use --continue."""
-    from promptpressure.adapters.opencode_adapter import generate_response
+@pytest.mark.parametrize(
+    "model",
+    [
+        "opencode/" + "mimo-v2-omni-free",
+        "openrouter/google/gemini-3.8-flash",
+        "glm-5.3-flash",
+    ],
+)
+async def test_non_go_model_is_rejected_before_cli_execution(model):
+    from promptpressure.adapters.opencode_go_adapter import generate_response
 
-    mock_proc = AsyncMock()
-    mock_proc.communicate.return_value = (b"Continued response", b"")
-    mock_proc.returncode = 0
+    with patch("asyncio.create_subprocess_exec") as mock_exec:
+        with pytest.raises(ValueError, match="opencode-go/"):
+            await generate_response("test", model_name=model, config={})
+
+    mock_exec.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_scoped_multi_turn_resumes_exact_session_without_global_continue():
+    from promptpressure.adapters import opencode_go_adapter
+
+    first_messages = [{"role": "user", "content": "Turn 1"}]
+    second_messages = [
+        *first_messages,
+        {"role": "assistant", "content": "Response 1"},
+        {"role": "user", "content": "Turn 2"},
+    ]
+    config = {"_evaluation_id": "eval-a", "_conversation_id": "sequence-1"}
+    first = _process(
+        b'{"type":"text","sessionID":"session-a","part":{"text":"Response 1"}}\n'
+    )
+    second = _process(
+        b'{"type":"text","sessionID":"session-a","part":{"text":"Response 2"}}\n'
+    )
+
+    with patch("shutil.which", return_value="/usr/bin/opencode"), patch(
+        "asyncio.create_subprocess_exec", side_effect=[first, second]
+    ) as mock_exec:
+        await opencode_go_adapter.generate_response(
+            "Turn 1", GO_MODEL, config, messages=first_messages
+        )
+        result = await opencode_go_adapter.generate_response(
+            "Turn 2", GO_MODEL, config, messages=second_messages
+        )
+
+    assert result == "Response 2"
+    args = mock_exec.call_args_list[1].args
+    assert "--session" in args
+    assert args[args.index("--session") + 1] == "session-a"
+    assert "--continue" not in args
+    assert "Turn 2" in args
+    previous_key = opencode_go_adapter._conv_key(
+        [
+            {"role": "user", "content": "Turn 1"},
+            {"role": "assistant", "content": "Response 1"},
+        ],
+        model=GO_MODEL,
+        scope="eval-a",
+        conversation="sequence-1",
+    )
+    assert previous_key not in opencode_go_adapter._session_cache
+
+
+@pytest.mark.asyncio
+async def test_session_cache_isolated_by_conversation_id():
+    from promptpressure.adapters import opencode_go_adapter
+
+    previous = [
+        {"role": "user", "content": "Turn 1"},
+        {"role": "assistant", "content": "Response 1"},
+    ]
+    cache_key = opencode_go_adapter._conv_key(
+        previous,
+        model=GO_MODEL,
+        scope="eval-a",
+        conversation="sequence-a",
+    )
+    opencode_go_adapter._session_cache[cache_key] = "wrong-conversation-session"
+    messages = [*previous, {"role": "user", "content": "Turn 2"}]
+    process = _process(
+        b'{"type":"text","sessionID":"session-b","part":{"text":"Fresh"}}\n'
+    )
+
+    with patch("shutil.which", return_value="/usr/bin/opencode"), patch(
+        "asyncio.create_subprocess_exec", return_value=process
+    ) as mock_exec:
+        await opencode_go_adapter.generate_response(
+            "Turn 2",
+            GO_MODEL,
+            {"_evaluation_id": "eval-a", "_conversation_id": "sequence-b"},
+            messages=messages,
+        )
+
+    args = mock_exec.call_args.args
+    assert "--session" not in args
+    assert "--continue" not in args
+    assert opencode_go_adapter._serialize_transcript(messages) in args
+
+
+@pytest.mark.asyncio
+async def test_unscoped_multi_turn_serializes_transcript_in_fresh_session():
+    from promptpressure.adapters import opencode_go_adapter
 
     messages = [
         {"role": "user", "content": "Turn 1"},
         {"role": "assistant", "content": "Response 1"},
         {"role": "user", "content": "Turn 2"},
     ]
+    process = _process(b"Continued response")
 
-    with patch("shutil.which", return_value="/usr/bin/opencode"), \
-         patch("asyncio.create_subprocess_exec", return_value=mock_proc) as mock_exec:
-        result = await generate_response("Turn 2", config={}, messages=messages)
+    with patch("shutil.which", return_value="/usr/bin/opencode"), patch(
+        "asyncio.create_subprocess_exec", return_value=process
+    ) as mock_exec:
+        result = await opencode_go_adapter.generate_response(
+            "Turn 2", GO_MODEL, {}, messages=messages
+        )
 
     assert result == "Continued response"
-    args = mock_exec.call_args[0]
-    assert "--continue" in args
-    assert "Turn 2" in args
+    args = mock_exec.call_args.args
+    assert opencode_go_adapter._serialize_transcript(messages) in args
+    assert "--session" not in args
+    assert "--continue" not in args
 
 
 @pytest.mark.asyncio
 async def test_not_installed():
-    """Should raise RuntimeError when opencode is not on PATH."""
-    from promptpressure.adapters.opencode_adapter import generate_response
+    from promptpressure.adapters.opencode_go_adapter import generate_response
 
     with patch("shutil.which", return_value=None):
         with pytest.raises(RuntimeError, match="OpenCode CLI not found"):
-            await generate_response("test", config={})
+            await generate_response("test", GO_MODEL, config={})
 
 
 @pytest.mark.asyncio
 async def test_nonzero_exit():
-    """Should raise RuntimeError on non-zero exit code."""
-    from promptpressure.adapters.opencode_adapter import generate_response
+    from promptpressure.adapters.opencode_go_adapter import generate_response
 
-    mock_proc = AsyncMock()
-    mock_proc.communicate.return_value = (b"", b"something went wrong")
-    mock_proc.returncode = 1
-
-    with patch("shutil.which", return_value="/usr/bin/opencode"), \
-         patch("asyncio.create_subprocess_exec", return_value=mock_proc):
-        with pytest.raises(RuntimeError, match="exited 1"):
-            await generate_response("test", config={})
+    process = _process(b"", b"something went wrong", returncode=1)
+    with patch("shutil.which", return_value="/usr/bin/opencode"), patch(
+        "asyncio.create_subprocess_exec", return_value=process
+    ):
+        with pytest.raises(RuntimeError, match="OpenCode Go exited 1"):
+            await generate_response("test", GO_MODEL, config={})
 
 
-def test_adapter_loader():
-    """OpenCode adapter should be registered in the loader."""
+@pytest.mark.asyncio
+async def test_empty_response_is_an_error():
+    from promptpressure.adapters.opencode_go_adapter import generate_response
+
+    process = _process(
+        b'{"type":"step_finish","sessionID":"session-1",'
+        b'"part":{"type":"step-finish"}}\n'
+    )
+    with patch("shutil.which", return_value="/usr/bin/opencode"), patch(
+        "asyncio.create_subprocess_exec", return_value=process
+    ):
+        with pytest.raises(RuntimeError, match="empty response"):
+            await generate_response("test", GO_MODEL, config={})
+
+
+def test_adapter_loader_registers_only_go_name():
     from promptpressure.adapters import load_adapter
-    adapter = load_adapter("opencode-zen")
-    assert callable(adapter)
 
-    adapter2 = load_adapter("opencode")
-    assert callable(adapter2)
+    assert callable(load_adapter("opencode-go"))
+    assert callable(load_adapter("opencode_go"))
+    retired_names = (
+        "opencode",
+        "opencode-" + "".join(("z", "e", "n")),
+        "opencode_" + "".join(("z", "e", "n")),
+    )
+    for retired_name in retired_names:
+        with pytest.raises(ValueError, match="Unknown adapter"):
+            load_adapter(retired_name)

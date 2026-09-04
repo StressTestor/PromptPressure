@@ -70,7 +70,7 @@ PromptPressure/
 │   │   ├── deepseek_r1_adapter.py   # DeepSeek via OpenRouter (reasoning capture)
 │   │   ├── deepseek_adapter.py      # DeepSeek NATIVE api (api.deepseek.com)
 │   │   ├── claude_code_adapter.py
-│   │   ├── opencode_adapter.py
+│   │   ├── opencode_go_adapter.py  # OpenCode Go subscription CLI; scoped sessions
 │   │   ├── litellm_adapter.py
 │   │   └── lmstudio_adapter.py
 │   ├── drift/                # v3.3 multi-turn drift suite + judge calibration
@@ -198,7 +198,9 @@ named events (`start_prompt`, `end_prompt`) are sent as `event: <name>\ndata: ..
 - `mock` -- always available
 - `ollama` -- health check against http://localhost:11434
 - API providers (openrouter, groq, openai, etc.) -- env var presence check
-- `opencode` / `lmstudio` -- assumed available (no env check)
+- `opencode-go` -- available when the `opencode` CLI is on `PATH`; CLI-managed
+  Go authentication is completed separately with `/connect`
+- `lmstudio` -- assumed available (no env check)
 
 ### model suggestions
 
@@ -353,7 +355,7 @@ overridden by theme files.
 Provider setup is built around Keychain-backed env vars and the `/providers` /
 `/models` sidecar endpoints. Built-ins include mock, Ollama, OpenRouter, Groq,
 OpenAI, DeepSeek native API (`deepseek_native`, `DEEPSEEK_API_KEY`), DeepSeek R1
-via OpenRouter (`deepseek`, `OPENROUTER_API_KEY`), Claude Code, OpenCode, LM
+via OpenRouter (`deepseek`, `OPENROUTER_API_KEY`), Claude Code, OpenCode Go, LM
 Studio, and LiteLLM. Ollama is discovered live; API providers can return common
 suggestions while still allowing typed model ids.
 
@@ -539,7 +541,7 @@ runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
 | Codex CLI | local subscription-backed derived judging of completed bundles | locally authenticated `codex` CLI |
 | OpenAI | LLM inference | `OPENAI_API_KEY` |
 | Anthropic (Claude Code) | Claude via CLI subprocess | `ANTHROPIC_API_KEY` |
-| OpenCode | LLM via CLI | none (CLI must be in PATH) |
+| OpenCode Go | subscription-backed LLM inference via CLI | credentials managed by `opencode` after `/connect`; CLI must be in `PATH` |
 | LiteLLM proxy | multi-provider routing | optional `LITELLM_API_KEY` |
 | Ollama | local inference | none (HTTP on localhost) |
 | LM Studio | local inference | none (HTTP on localhost) |
@@ -605,4 +607,4 @@ swift run PromptPressureChecks
 
 ---
 
-*last updated: 2026-09-03 -- hardened rubric polarity, derived judging, effective generation provenance, and empty-response telemetry*
+*last updated: 2026-09-04 -- replaced ambiguous OpenCode routing with a dedicated OpenCode Go adapter and scoped multi-turn sessions*

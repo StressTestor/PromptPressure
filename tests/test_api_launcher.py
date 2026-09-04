@@ -96,8 +96,18 @@ def test_providers_returns_list(client):
     ids = {p["id"] for p in body}
     assert {"ollama", "openrouter", "groq", "mock", "litellm",
             "openai", "deepseek_native", "deepseek", "claude_code",
-            "opencode", "lmstudio"} >= ids
-    assert {"ollama", "mock"} <= ids
+            "opencode-go", "lmstudio"} >= ids
+    assert {"ollama", "mock", "opencode-go"} <= ids
+    assert "opencode" not in ids
+    assert "opencode-" + "".join(("z", "e", "n")) not in ids
+
+
+def test_opencode_go_provider_has_subscription_specific_remediation(client):
+    r = client.get("/providers")
+    assert r.status_code == 200
+    entry = next(p for p in r.json() if p["id"] == "opencode-go")
+    assert "OpenCode Go" in entry["label"]
+    assert "/connect" in entry["remediation_hint"]
 
 
 def test_providers_mock_always_available(client):

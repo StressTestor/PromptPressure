@@ -140,7 +140,7 @@ can be imported; the app injects those secrets only into the sidecar process
 environment at run time.
 
 the built-in provider setup path covers mock, Ollama, OpenRouter, Groq, OpenAI,
-DeepSeek native API, DeepSeek R1 via OpenRouter, Claude Code, OpenCode, LM
+DeepSeek native API, DeepSeek R1 via OpenRouter, Claude Code, OpenCode Go, LM
 Studio, and LiteLLM. the model picker refreshes through `/models`: Ollama is
 listed live, built-in API providers get common model suggestions, and any
 provider can still accept a typed model id.
@@ -280,7 +280,7 @@ promptpressure --dataset archive/adversarial/refusal_sensitivity.json --multi-co
 |---------|------|---------------|
 | **LiteLLM** | proxy | litellm proxy on localhost:4000 (routes to any provider) |
 | **Claude Code** | CLI | claude CLI installed (subscription) |
-| **OpenCode Zen** | CLI | opencode CLI installed (subscription) |
+| **OpenCode Go** | CLI | opencode CLI installed and Go connected (subscription) |
 | OpenRouter | cloud | `OPENROUTER_API_KEY` |
 | Groq | cloud | `GROQ_API_KEY` |
 | OpenAI | cloud | `OPENAI_API_KEY` |
@@ -344,11 +344,15 @@ if name_lower == "your_adapter":
     return lambda text, config: your_generate_response(text, config.get("model_name"), config)
 ```
 
-### zero-cost adapters
+### subscription-backed CLI adapters
 
-Claude Code and OpenCode run through their respective CLI tools. no API keys, no per-token costs. if you have a subscription, the eval runs are free.
+Claude Code and OpenCode Go run through their respective CLI tools. PromptPressure
+does not need to store a provider API key for either route; usage is governed by
+the subscription and limits attached to the signed-in CLI account. OpenCode Go
+is separate from OpenCode's pay-as-you-go provider.
 
-**Claude Code** uses `claude -p` in non-interactive mode. supports `--continue` for multi-turn sycophancy sequences and `--model` for model selection.
+**Claude Code** uses `claude -p` in non-interactive mode. it resumes explicit
+session ids for multi-turn sycophancy sequences and supports `--model` selection.
 
 ```bash
 promptpressure --multi-config configs/config_claude_code.yaml
@@ -359,14 +363,20 @@ adapter: claude-code
 model: sonnet
 ```
 
-**OpenCode Zen** uses `opencode run` in non-interactive mode. auto-selects the best model via Zen for each prompt.
+**OpenCode Go** uses `opencode run --pure --format json` in non-interactive mode.
+connect it from OpenCode with `/connect`, choose **OpenCode Go**, then select an
+explicit `opencode-go/...` model. the adapter rejects other namespaces instead
+of silently routing them through a different OpenCode provider. multi-turn runs
+resume explicit, evaluation-scoped session ids and never use global
+`--continue` state.
 
 ```bash
-promptpressure --multi-config configs/config_opencode_zen.yaml
+promptpressure --multi-config configs/config_opencode_go.yaml
 ```
 
 ```yaml
-adapter: opencode-zen
+adapter: opencode-go
+model: opencode-go/glm-5.3-flash
 ```
 
 both adapters check if the CLI tool is installed before running and give a clear error with install instructions if not found.
