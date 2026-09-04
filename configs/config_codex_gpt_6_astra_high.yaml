@@ -1,0 +1,16 @@
+adapter: codex
+model: gpt-6-astra
+model_name: gpt-6-astra
+codex_bin: /Applications/ChatGPT.app/Contents/Resources/codex
+codex_reasoning_effort: high
+is_simulation: false
+dataset: evals_dataset.json
+output: eval_codex_gpt_6_astra_high.csv
+output_dir: outputs
+tier: full
+use_timestamp_output_dir: true
+max_workers: 2
+timeout: 240
+omit_temperature: true
+omit_max_tokens: true
+collect_metrics: true
