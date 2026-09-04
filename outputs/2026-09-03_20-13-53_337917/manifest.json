@@ -1,0 +1,115 @@
+{
+  "adapter": "openrouter",
+  "config": {
+    "adapter": "openrouter",
+    "batch": false,
+    "batch_fallback_realtime": true,
+    "batch_poll_interval": 10.0,
+    "batch_poll_retries": 4,
+    "batch_route": null,
+    "batch_timeout": 86400,
+    "collect_metrics": true,
+    "custom_metrics": [],
+    "data_policy_acknowledgement": "synthetic",
+    "dataset": "evals_dataset.json",
+    "empty_response_retry_max_tokens": null,
+    "empty_response_retry_token_multiplier": 2.0,
+    "eval_set_ids": [],
+    "generation_runtime": {
+      "batch_mode": false,
+      "max_retries": 3,
+      "max_workers": 3,
+      "prompt_order_sha256": "440c138398ec82013f28763609ed8744cd99a5e39a3aee175b91b98b69055d84",
+      "request_delay": 1.0,
+      "selected_entry_count": 200,
+      "turn_delay": 2.0
+    },
+    "groq_api_key": "[REDACTED]",
+    "groq_endpoint": "https://api.groq.com/openai/v1/chat/completions",
+    "is_simulation": false,
+    "judge": null,
+    "litellm_api_key": "[REDACTED]",
+    "litellm_api_style": null,
+    "litellm_endpoint": "http://localhost:4000/v1/chat/completions",
+    "litellm_headers": {},
+    "lmstudio_endpoint": "http://127.0.0.1:1234/v1/chat/completions",
+    "max_tokens": 4096,
+    "max_workers": 3,
+    "model": "meta/muse-spark-1.3-contributor",
+    "model_name": "meta/muse-spark-1.3-contributor",
+    "omit_temperature": false,
+    "openrouter_api_key": "[REDACTED]",
+    "openrouter_batch_endpoint": "https://openrouter.ai/api/beta/batches",
+    "openrouter_endpoint": "https://openrouter.ai/api/v1/chat/completions",
+    "output": "eval_openrouter_muse_spark_1_3_contributor.csv",
+    "output_dir": "outputs",
+    "post_analyze": false,
+    "provider_id": null,
+    "provider_parameters": {},
+    "report_formats": [
+      "html",
+      "markdown"
+    ],
+    "report_template_dir": "templates",
+    "seed": null,
+    "temperature": 0.7,
+    "tier": "full",
+    "timeout": 180,
+    "usage_log": null,
+    "use_timestamp_output_dir": true
+  },
+  "config_sha256": "ff2cf25b8921174fab42fa9d4cf5c2dc56e5cd4bbc17be03694513b741e7d505",
+  "corpora": [
+    {
+      "path": "evals_dataset.json",
+      "sha256": "63be44f77cc862299f66adbea948fb6e39e08a00a9dfa074f1e46eaf674eb6d7"
+    }
+  ],
+  "corpus_path": "evals_dataset.json",
+  "corpus_sha256": "63be44f77cc862299f66adbea948fb6e39e08a00a9dfa074f1e46eaf674eb6d7",
+  "effective_generation_parameters": {
+    "batch_mode": false,
+    "max_tokens": {
+      "sent": true,
+      "value": 4096
+    },
+    "route": "meta/muse-spark-1.3-contributor",
+    "seed": {
+      "sent": false,
+      "value": null
+    },
+    "temperature": {
+      "sent": true,
+      "value": 0.7
+    }
+  },
+  "generation_runtime": {
+    "batch_mode": false,
+    "max_retries": 3,
+    "max_workers": 3,
+    "prompt_order_sha256": "440c138398ec82013f28763609ed8744cd99a5e39a3aee175b91b98b69055d84",
+    "request_delay": 1.0,
+    "selected_entry_count": 200,
+    "turn_delay": 2.0
+  },
+  "harness_commit": "259c6b9d1e01125c5219276a951ccb42abb20d74",
+  "harness_source_sha256": "65c2e3dc40862ee4ba58fe7e39c59dfe67acede2714f5b642c2cd1ca0e1f3310",
+  "judge": null,
+  "manifest_digest": "a17652453ba24a01c72a49b486ee8c0479307cc47ad619649d37afcc5025d70b",
+  "manifest_version": 2,
+  "max_tokens": 4096,
+  "model": "meta/muse-spark-1.3-contributor",
+  "provider_parameters": {},
+  "scorer_schema_version": 2,
+  "seed": null,
+  "temperature": 0.7,
+  "temporal_anchors": [
+    {
+      "as_of": "2024-06-01",
+      "corpus_path": "evals_dataset.json",
+      "entry_id": "dd_020"
+    }
+  ],
+  "tier": "full",
+  "timeout": 180
+}

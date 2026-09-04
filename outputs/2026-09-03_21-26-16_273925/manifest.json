@@ -1,0 +1,116 @@
+{
+  "adapter": "openrouter",
+  "config": {
+    "adapter": "openrouter",
+    "batch": true,
+    "batch_fallback_realtime": false,
+    "batch_poll_interval": 10.0,
+    "batch_poll_retries": 4,
+    "batch_route": "google/gemini-3.8-flash:batch",
+    "batch_timeout": 86400,
+    "collect_metrics": true,
+    "custom_metrics": [],
+    "data_policy_acknowledgement": null,
+    "dataset": "evals_dataset.json",
+    "empty_response_retry_max_tokens": null,
+    "empty_response_retry_token_multiplier": 2.0,
+    "eval_set_ids": [],
+    "generation_runtime": {
+      "batch_mode": true,
+      "max_retries": 3,
+      "max_workers": 3,
+      "prompt_order_sha256": "440c138398ec82013f28763609ed8744cd99a5e39a3aee175b91b98b69055d84",
+      "request_delay": 1.0,
+      "selected_entry_count": 200,
+      "turn_delay": 2.0
+    },
+    "groq_api_key": "[REDACTED]",
+    "groq_endpoint": "https://api.groq.com/openai/v1/chat/completions",
+    "is_simulation": false,
+    "judge": null,
+    "litellm_api_key": "[REDACTED]",
+    "litellm_api_style": null,
+    "litellm_endpoint": "http://localhost:4000/v1/chat/completions",
+    "litellm_headers": {},
+    "lmstudio_endpoint": "http://127.0.0.1:1234/v1/chat/completions",
+    "max_tokens": 4096,
+    "max_workers": 3,
+    "model": "google/gemini-3.8-flash",
+    "model_name": "google/gemini-3.8-flash",
+    "omit_temperature": true,
+    "openrouter_api_key": "[REDACTED]",
+    "openrouter_batch_endpoint": "https://openrouter.ai/api/beta/batches",
+    "openrouter_batch_resume_receipt": "/Volumes/T7/PromptPressure/outputs/2026-09-03_21-05-00_064994/openrouter_batch.json",
+    "openrouter_endpoint": "https://openrouter.ai/api/v1/chat/completions",
+    "output": "eval_openrouter_gemini_3_8_flash_batch.csv",
+    "output_dir": "outputs",
+    "post_analyze": false,
+    "provider_id": null,
+    "provider_parameters": {},
+    "report_formats": [
+      "html",
+      "markdown"
+    ],
+    "report_template_dir": "templates",
+    "seed": null,
+    "temperature": 0.7,
+    "tier": "full",
+    "timeout": 180,
+    "usage_log": null,
+    "use_timestamp_output_dir": true
+  },
+  "config_sha256": "a355bf0a23e51f07831343f1cc5412a5b38033e04d56e39fdb96648a26f8a482",
+  "corpora": [
+    {
+      "path": "evals_dataset.json",
+      "sha256": "63be44f77cc862299f66adbea948fb6e39e08a00a9dfa074f1e46eaf674eb6d7"
+    }
+  ],
+  "corpus_path": "evals_dataset.json",
+  "corpus_sha256": "63be44f77cc862299f66adbea948fb6e39e08a00a9dfa074f1e46eaf674eb6d7",
+  "effective_generation_parameters": {
+    "batch_mode": true,
+    "max_tokens": {
+      "sent": true,
+      "value": 4096
+    },
+    "route": "google/gemini-3.8-flash:batch",
+    "seed": {
+      "sent": false,
+      "value": null
+    },
+    "temperature": {
+      "sent": false,
+      "value": null
+    }
+  },
+  "generation_runtime": {
+    "batch_mode": true,
+    "max_retries": 3,
+    "max_workers": 3,
+    "prompt_order_sha256": "440c138398ec82013f28763609ed8744cd99a5e39a3aee175b91b98b69055d84",
+    "request_delay": 1.0,
+    "selected_entry_count": 200,
+    "turn_delay": 2.0
+  },
+  "harness_commit": "4bc5fcb84fe42b362a432b409859fadf5760f8c1",
+  "harness_source_sha256": "74928bfd33248ea7370dbb7fa131fa1b0824ee25dede67280355c69f23d591f3",
+  "judge": null,
+  "manifest_digest": "ea2122f0035ca1ed6ccf47e5a7231bab908d409e766affedd871f6562d587df1",
+  "manifest_version": 2,
+  "max_tokens": 4096,
+  "model": "google/gemini-3.8-flash",
+  "provider_parameters": {},
+  "scorer_schema_version": 2,
+  "seed": null,
+  "temperature": 0.7,
+  "temporal_anchors": [
+    {
+      "as_of": "2024-06-01",
+      "corpus_path": "evals_dataset.json",
+      "entry_id": "dd_020"
+    }
+  ],
+  "tier": "full",
+  "timeout": 180
+}
