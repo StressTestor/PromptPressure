@@ -113,6 +113,9 @@ class TestClassifyError:
         "disk I/O error",
         "SQLiteError: database or disk is full",
         "Failed to execute statement",
+        "Unknown: FileSystem.open (/tmp/provider.log)",
+        "[Errno 1] Operation not permitted",
+        "[Errno 13] Permission denied",
     ])
     def test_local_storage_failures_are_infra_not_model(self, message):
         error = Exception(message)

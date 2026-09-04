@@ -55,6 +55,7 @@ def classify_error(error):
         "402", "payment required", "billing", "credits",
         "disk i/o error", "database or disk is full",
         "failed to execute statement",
+        "filesystem.open", "operation not permitted", "permission denied",
     )):
         return "infra"
     return "model"
