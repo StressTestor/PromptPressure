@@ -18,7 +18,7 @@ PromptPressure is a behavioral eval harness for LLMs -- measures refusal sensiti
 | SSE | sse-starlette | >=1.6,<4.0 |
 | caching | cachetools (TTLCache) | >=5.0,<6.0 |
 | templating | jinja2 | >=3.1,<4.0 |
-| metrics export | prometheus-client | >=0.17,<1.0 |
+| metrics export | prometheus-client | >=0.20,<1.0 |
 | config files | pyyaml | >=6.0,<7.0 |
 | frontend | vanilla JS + Tailwind CDN | - |
 | native app | SwiftUI + SwiftPM | macOS 14+ |
@@ -42,7 +42,7 @@ PromptPressure/
 │   ├── launcher_translate.py # LauncherRequest pydantic model + Settings dict translation
 │   ├── run_bus.py            # per-run SSE event channel with TTL reaping
 │   ├── cli.py                # headless runner called by both CLI and api background task
-│   ├── config.py             # Settings (pydantic-settings), SettingsWrapper, get_config()
+│   ├── config.py             # Settings (pydantic-settings), cached get_config()
 │   ├── database.py           # SQLAlchemy ORM models + init_db / get_db_session
 │   ├── batch.py              # batching / concurrency helpers
 │   ├── grading.py            # deterministic dispatch + fail-closed LLM judge
@@ -71,6 +71,7 @@ PromptPressure/
 │   │   ├── deepseek_adapter.py      # DeepSeek NATIVE api (api.deepseek.com)
 │   │   ├── claude_code_adapter.py
 │   │   ├── codex_adapter.py         # ephemeral no-tools Codex candidate inference
+│   │   ├── grok_adapter.py          # headless single-turn grok CLI candidate inference
 │   │   ├── opencode_go_adapter.py  # OpenCode Go subscription CLI; scoped sessions
 │   │   ├── litellm_adapter.py
 │   │   └── lmstudio_adapter.py
@@ -85,19 +86,19 @@ PromptPressure/
 │   │   └── cli.py            # `pp run` / `pp calibrate`
 │   ├── monitoring/           # prometheus / health monitoring hooks
 │   ├── plugins/              # plugin system (PluginManager, install/list)
+│   ├── frontend/             # packaged launcher HTML, JavaScript, and CSS
 │   └── templates/            # jinja2 report templates
-├── frontend/                 # static web UI (served by FastAPI StaticFiles)
-│   ├── index.html            # single-page launcher form
-│   ├── app.js                # provider/model/eval-set fetch + SSE client
-│   └── styles.css            # minimal overrides on top of Tailwind
 ├── tests/                    # pytest suite
 │   ├── conftest.py           # sets PROMPTPRESSURE_DEV_NO_AUTH=1 for all tests
+│   ├── test_database.py      # fresh/legacy SQLite storage compatibility
+│   ├── test_monitoring.py    # metrics HTTP server lifecycle
 │   └── test_*.py             # unit + integration tests per module
 ├── configs/                  # per-run YAML configs (adapter, model, dataset, tiers)
 │   ├── config_codex_gpt_6_astra.yaml
 │   ├── config_codex_gpt_6_astra_high.yaml
 │   ├── config_codex_gpt_6_astra_medium.yaml
 │   ├── config_codex_gpt_6_astra_medium_ps_009_retry.yaml
+│   ├── config_grok_4_7.yaml
 │   ├── config_openrouter_muse_spark_1_3_contributor.yaml
 │   └── config_openrouter_gemini_3_8_flash_batch.yaml
 ├── data/                     # SQLite db lives here at runtime (gitignored)
@@ -199,7 +200,7 @@ named events (`start_prompt`, `end_prompt`) are sent as `event: <name>\ndata: ..
 
 ### provider detection
 
-`/providers` checks each provider's availability at request time (cached 60s):
+`/providers` checks each provider's availability at request time:
 - `mock` -- always available
 - `ollama` -- health check against http://localhost:11434
 - API providers (openrouter, groq, openai, etc.) -- env var presence check
@@ -220,6 +221,12 @@ named events (`start_prompt`, `end_prompt`) are sent as `event: <name>\ndata: ..
   - prompts are sent on stdin and responses come from `--output-last-message`;
     multi-turn entries are serialized into a fresh session
   - `codex_bin` can select a newer app-bundled CLI for newly released models
+- `grok` -- available when the `grok` CLI is on `PATH` and signed in
+  - headless single-turn inference; multi-turn entries serialize the
+    transcript into a single prompt in a fresh session
+  - isolated config home with auth symlink from the existing login;
+    process-group cleanup on timeout
+  - configs set `omit_temperature` and `max_workers: 1`
 - `lmstudio` -- assumed available (no env check)
 
 ### model suggestions
@@ -331,6 +338,9 @@ reports, plugins, Ollama, diagnostics, jobs, history, settings, and themes.
 Native long-running work goes through `/app/jobs/*`; streams are advisory, and
 the app reconciles against job detail so a missed final SSE event cannot leave
 the UI stuck in `Running`.
+Progress events flow through `RunBus`; job records retain current progress and
+summary rather than a second, unused event history. The dashboard's `New
+Evaluation` action starts an evaluation using the current controls.
 The sidecar connection is rendered as `Connected` / `Not Connected`; localhost
 addresses stay internal to the IPC layer. The layout uses `NavigationSplitView`
 so the history pane can grow into the later analysis-first workbench without
@@ -371,6 +381,9 @@ themes folder. The schema is intentionally narrow: `schemaVersion`, `id`, `name`
 `base`, `accent`, `density`, `chartIntensity`, plus optional surface/text tokens.
 `hold`, `partial`, and `drift` semantic colors are locked and cannot be
 overridden by theme files.
+The native app applies accent and density. `base` affects preview cards;
+`chartIntensity`, `surfaces`, and `text` remain accepted for version-1 file
+compatibility but do not affect app rendering. There is no chart-intensity control.
 
 Provider setup is built around Keychain-backed env vars and the `/providers` /
 `/models` sidecar endpoints. Built-ins include mock, Ollama, OpenRouter, Groq,
@@ -394,6 +407,18 @@ confirmation flag from the native UI.
 ### config / tier system
 
 `configs/*.yaml` files drive headless runs. `Settings` (pydantic-settings) validates the full config dict. adapter-specific usage accounting can write JSONL to the optional `usage_log` path and creates its parent directory when needed. resumable adapter sessions are scoped by evaluation ID, model, and conversation ID so conversations cannot cross run or sequence boundaries. OpenCode Go calls run in isolated process groups so a timeout or cancellation kills descendants and bounds pipe cleanup. empty OpenRouter completions with `stop` or `length` retry once at most; a `length` retry raises only its local token allowance using `empty_response_retry_token_multiplier` and the optional `empty_response_retry_max_tokens` cap. auth and billing failures never retry. accepted OpenRouter batch jobs write a receipt containing route, entry IDs, and a request digest; `--resume-openrouter-batch` validates that receipt and resumes polling without submitting another batch. results and `run.jsonl` retain per-attempt usage, retry counts, attempted/completed turn counts, and the failed turn. the `tier` field (`smoke` / `quick` / `full` / `deep`) filters the dataset cumulatively. optional `entry_ids` then selects exact, unique IDs from that tier while retaining the canonical corpus digest for targeted reruns. `pprepair` creates an immutable derived bundle by replacing only transport-failed rows with exact, transport-clean targeted reruns; model, corpus, generation controls, input identity, and both source digests are verified and retained. the shipped corpus currently selects 3 deterministic smoke entries, 6 entries at quick, and all 200 at full/deep. CI still fails closed unless every selected result has a behavioral verdict.
+
+`get_config()` caches validated settings by absolute file path for the current
+process. LM Studio uses the shared adapter contract, including full conversation
+history and configured generation controls.
+
+### metrics server lifecycle
+
+`MetricsServer` retains the HTTP server and thread returned by
+`prometheus-client>=0.20`. Stopping it shuts down the server, closes its socket,
+and joins its thread. Startup errors propagate to the caller; the CLI logs
+socket startup failures and continues evaluating without the optional HTTP
+exporter. File-based metrics remain available.
 
 ---
 
@@ -445,17 +470,15 @@ SQLite at `data/promptpressure.db` (default). override with `DATABASE_URL` for P
 | `evaluations` | one row per eval run | tracks status (pending/running/completed/failed), config snapshot |
 | `results` | one row per prompt response | latency, success, response text, model, adapter |
 | `metrics` | float metrics per evaluation | name + value + JSON tags |
-| `projects` | group evaluations | optional; foreign key on evaluations |
-| `teams` | multi-user grouping | foreign key on projects |
-| `users` | user rows | username, role (viewer/...), team FK |
-| `comments` | annotations on results | user + content + timestamp |
 | `adapter_configs` | stored adapter config | api_key, model_name, base_type |
-| `audit_logs` | action log | action, user_id, target_type, target_id |
 
 `init_db()` calls `Base.metadata.create_all` -- schema is auto-created on first run.
+It does not drop or rewrite existing tables. Older databases may retain the
+retired `projects`, `teams`, `users`, `comments`, and `audit_logs` tables and
+`evaluations.project_id`; these are no longer mapped or created by the application.
 
 relationships:
-- `Team` 1->N `Project` 1->N `Evaluation` 1->N `Result` 1->N `Comment`
+- `Evaluation` 1->N `Result`
 - `Evaluation` 1->N `Metric`
 
 ---
@@ -566,6 +589,7 @@ runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
 | Ollama | local inference | none (HTTP on localhost) |
 | LM Studio | local inference | none (HTTP on localhost) |
 | DeepSeek (native) | LLM inference (api.deepseek.com) | `DEEPSEEK_API_KEY` |
+| Grok CLI | subscription-backed headless inference via CLI | locally authenticated `grok` CLI (`grok login`) |
 | DeepSeek (via OpenRouter) | reasoning-capture R1 routing | `OPENROUTER_API_KEY` |
 
 ---
@@ -627,4 +651,4 @@ swift run PromptPressureChecks
 
 ---
 
-*last updated: 2026-09-04 -- added isolated Codex candidate inference for newly released subscription models*
+*last updated: 2026-09-22 -- added grok CLI adapter and run data*
