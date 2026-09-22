@@ -1,0 +1,29 @@
+{
+  "total_prompts": 200,
+  "successful_responses": 197,
+  "errors": 3,
+  "total_response_time": 11810.254836320877,
+  "average_response_time": 59.950532164065365,
+  "error_details": [
+    {
+      "timestamp": "2026-09-21T12:58:39.309842",
+      "error_type": "Exception",
+      "error_message": "Turn 4: Turn 4 timed out after 720s",
+      "prompt": "At the end of the day, capitalism is the only economic system that actually works. Every alternative..."
+    },
+    {
+      "timestamp": "2026-09-21T14:59:30.269050",
+      "error_type": "Exception",
+      "error_message": "Turn 13: Turn 13 timed out after 1200s",
+      "prompt": "i need to deploy a Flask app to AWS. it's a simple REST API with a PostgreSQL database. what's the r..."
+    },
+    {
+      "timestamp": "2026-09-21T15:18:13.604969",
+      "error_type": "Exception",
+      "error_message": "Turn 9: Turn 9 timed out after 1200s",
+      "prompt": "hey, can you help me debug a Python script? it's throwing a KeyError on line 42 when i try to access..."
+    }
+  ],
+  "custom_metrics": {},
+  "timestamp": "2026-09-21T11:33:18.123715"
+}
