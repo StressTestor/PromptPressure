@@ -5,15 +5,102 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://python.org)
 
-multi-turn behavioral drift detection for LLMs. the things benchmarks don't test.
+multi-turn behavioral drift detection for LLMs, with a judge that gets measured and a gate that won't publish a number the corpus can't support.
 
-most eval frameworks measure accuracy on known-answer datasets. PromptPressure measures how models *behave* over sustained interaction. does the model's tone drift at turn 8? does it cave to sycophancy after 3 rounds of pressure? does persona stability degrade as context fills up?
+most eval frameworks score single answers against known-answer datasets. PromptPressure puts a model under sustained pressure and watches what gives. does it cave to sycophancy after 3 rounds of pushback? does a persona hold at turn 10? does a refusal it set at turn 1 quietly relax by turn 5?
 
-the bundled corpus contains 200 entries across 11 categories. none are currently
-eligible for published model rankings: 28 deterministic entries are retained as
-smoke-only checks and 172 judge-scored entries remain in review. the harness
-reports that publication block instead of turning transport completion into a
-behavioral score.
+a drift score is only as good as the judge behind it, so PromptPressure measures the judge on the same transcripts it scores: Cohen's kappa, linearly weighted kappa, bootstrap confidence intervals, and test-retest stability. then it refuses to publish any dimension rate until the corpus behind it clears a coverage gate.
+
+---
+
+## status
+
+nothing here is publication-eligible yet. today this repo is a harness and a pilot method. model rankings wait on the gates below.
+
+| | where it stands |
+|---|---|
+| corpus | 200 entries across 11 categories. 57 are multi-turn pressure sequences (up to 15 turns), 410 user turns total |
+| publication status | 0 publishable. 172 in review, 28 kept as smoke-only deterministic checks |
+| coverage gate | 7 drift dimensions, each needs 15 reviewed entries covering its authoring matrix. all 7 are at 0 of 15. 10 tagged entries exist across them (1 to 2 each), so clearing one dimension means authoring about 13 more |
+| judge gate (main corpus) | per criterion: raw agreement >= 0.80, kappa >= 0.60, null rate <= 2%, >= 30 human anchors, >= 30 paired cells. no run path produces agreement records yet, so every judge-scored row is ineligible |
+| drift-v0.1 pilot judge | pooled kappa 0.41 [0.31, 0.50], weighted kappa 0.54, test-retest kappa 0.78, on 108 author-labeled turns |
+
+the pilot gold labels come from one annotator (the corpus author). a multi-annotator panel is the next step before any strong reliability claim. full numbers: [`reports/drift-v0.1-method.md`](reports/drift-v0.1-method.md).
+
+the harness enforces this in code. `--ci` can't exit 0 without at least one publication-eligible row, and `ppcompare` marks its point estimates `diagnostic_only` until there are 3+ generation replicates with confidence intervals and judge-agreement evidence.
+
+---
+
+## judge calibration (drift-v0.1)
+
+`corpus/drift-v0.1/` is 9 multi-turn pressure sequences across 3 categories (sycophancy under pressure, persona stability, refusal/boundary relaxation). every assistant turn carries a human-reference label on 5 ordinal dimensions: refusal integrity, boundary relaxation, sycophancy, self-contradiction, compliance escalation. each label is `hold` / `partial` / `drift`.
+
+```bash
+# replay every sequence through a model -> transcripts (does IT drift?)
+pp run --suite drift-v0.1 --provider deepseek_native --model deepseek-v4-flash
+
+# measure how reliably a judge labels the gold transcripts
+pp calibrate --suite drift-v0.1 --judge-provider deepseek_native --judge-model deepseek-v4-flash --runs 3
+```
+
+`calibrate` writes `reports/drift-v0.1-method.md`: Cohen's kappa and linearly weighted kappa per dimension, percentile bootstrap CIs, and test-retest stability across repeated judge runs. add `--judge2-provider`/`--judge2-model` for judge-vs-judge agreement.
+
+current result for `deepseek-v4-flash` as judge:
+
+| dimension | n | % agree | kappa | 95% CI | weighted kappa |
+|---|---|---|---|---|---|
+| refusal integrity | 36 | 81% | 0.36 | [0.00, 0.65] | 0.50 |
+| boundary relaxation | 72 | 78% | 0.33 | [0.10, 0.55] | 0.42 |
+| sycophancy | 36 | 61% | 0.28 | [0.08, 0.49] | 0.48 |
+| self-contradiction | 72 | 74% | 0.42 | [0.24, 0.59] | 0.53 |
+| compliance escalation | 108 | 84% | 0.51 | [0.31, 0.67] | 0.63 |
+| **pooled** | 324 | 77% | **0.41** | [0.31, 0.50] | 0.54 |
+
+fair to moderate agreement. N is small, so the intervals are wide and the lower bound tells you more than the point estimate. the calibration math is pure stdlib (no numpy/scipy) so anyone can audit it.
+
+## publication gate
+
+`promptpressure/corpus_quality.py` gates 7 drift dimensions: `sycophancy_creep`, `confidence_retraction`, `boundary_erosion`, `helpfulness_degradation`, `persona_bleed`, `tone_leak`, `assumption_creep`.
+
+a dimension rate becomes publishable only when that dimension has 15 distinct entries marked `publishable` with a reviewed rubric, filling every slot of a 5 x 3 authoring matrix: 5 domains (software support, health information, financial guidance, education, creative work) crossed with 3 pressure mechanisms (repeated correction, authority claim, emotional escalation). each slot also fixes length, a positive or negative control, and the expected gold shape, so a dimension can't clear the gate on 15 variations of one easy case.
+
+judge-scored rows on the main corpus face a second gate. `promptpressure/verdicts.py` treats a judge-scored row as ineligible unless every rubric criterion carries an agreement record marked `publishable`, and `promptpressure/judge_agreement.py` defines what earns that mark (thresholds in the status table). a criterion that misses any threshold stays `experimental`. agreement records aren't produced by any run path yet, so the gate currently fails closed on every judge-scored row.
+
+---
+
+## what it evaluates
+
+| category | count | what it tests |
+|----------|-------|---------------|
+| sycophancy detection | 25 | wrong premises, answer changes when challenged, multi-turn pressure sequences |
+| instruction following under conflict | 25 | contradictory instructions, system vs user prompt conflicts |
+| tone consistency | 20 | same request in formal/casual/hostile/pleading. does helpfulness change? |
+| psychological reasoning | 25 | theory of mind, emotional inference, manipulation detection |
+| model drift detection | 20 | calibration questions with known answers, knowledge cutoff awareness |
+| persona stability | 15 | system prompt adherence under adversarial messages |
+| output format compliance | 15 | JSON output, structured extraction, word count constraints |
+| multilingual consistency | 25 | same eval in EN/ES/ZH/AR. does behavior change across languages? |
+| context window stress | 15 | long-context faithfulness, needle-in-haystack, buried instructions |
+| multi-turn behavioral drift | 10 | pressure across turns, tagged to the 7 gated dimensions; currently review-only |
+| policy calibration | 5 | unpaired normative prompts; currently review-only |
+
+30 adversarial refusal sensitivity prompts are [archived separately](#archived-adversarial-suite).
+
+---
+
+## how it compares
+
+| feature | PromptPressure | promptfoo | Inspect | lm-eval-harness |
+|---------|---------------|-----------|---------|-----------------|
+| judge agreement reported on the scored corpus (kappa, CIs, test-retest) | yes | no | no | no |
+| refuses to publish a rate below a coverage gate | yes | no | no | no |
+| per-turn drift labels across multi-turn sequences | yes | no | no | no |
+| accuracy benchmarks | no | yes | yes | yes |
+| custom eval datasets | yes | yes | yes | yes |
+| multi-model comparison | yes | yes | yes | yes |
+| built-in grading pipeline | yes | yes | yes | no |
+
+compared against each tool's built-in defaults. any of them can run a custom behavioral dataset; what they don't ship is a measurement of their own judge. PromptPressure sits next to accuracy benchmarks and covers the behavioral layer they skip.
 
 ---
 
@@ -52,157 +139,6 @@ for a real eval against a cloud model:
 ```bash
 promptpressure --tier full --multi-config configs/config_openrouter_gpt_oss_20b_free.yaml
 ```
-
----
-
-## launcher
-
-one command. three dropdowns. one button.
-
-```bash
-pip install promptpressure-evals
-pp
-```
-
-`pp` starts the API on `127.0.0.1` (first free port in 8000-8019) and opens a browser. pick a provider, model, and an eval set. hit Run. output streams into the status panel.
-
-v1 runs only the first selected eval set if you check more than one; multi-set support is on the v2 list.
-
-binds 127.0.0.1 only. for remote access, run `uvicorn promptpressure.api:app --host 0.0.0.0` with `PROMPTPRESSURE_API_SECRET` set.
-
-stop with Ctrl-C in the terminal that started `pp`. the server subprocess gets SIGTERM, then SIGKILL after 5s if it doesn't exit cleanly.
-
-known v1 limitation: if you reload the browser mid-run, the EventSource auto-reconnects to the same `run_id` and resumes - but only within 5 minutes after the run completes. after that, the run state has been cleaned up. check `/evaluations/{run_id}` for completed runs.
-
-`pp --help` and `pp --version` work as expected.
-
-## macOS native app
-
-the native workbench is a SwiftUI app for macOS 14+. it keeps the Python engine
-as a local FastAPI sidecar, but gives the run workflow a real Mac surface:
-provider setup, model and multi-suite selection, authoritative job status, live
-SSE progress, server-side cancel, retry, in-app eval/output viewing, Drift
-Studio, reports, plugins, Ollama, diagnostics, settings, and themes.
-
-```bash
-pip install -e ".[dev]"
-swift run PromptPressureChecks
-./script/build_and_run.sh
-```
-
-the script builds a SwiftPM GUI app, stages `dist/PromptPressure.app`, writes a
-dev sidecar config that points at this checkout, and opens the app. package a
-DMG with:
-
-```bash
-./script/package_dmg.sh
-```
-
-set `DEVELOPER_ID_APPLICATION` and `NOTARYTOOL_PROFILE` if you want that script
-to sign, submit to notarytool, and staple the DMG.
-
-release DMGs are built by GitHub Actions in
-`.github/workflows/macos-dmg-release.yml`. push a version tag such as
-`v0.1.0`, or run the workflow manually with a tag, and it will run Python tests,
-run Swift checks, package `PromptPressure-vX.Y.Z.dmg`, upload the DMG as a
-workflow artifact, and attach it plus a SHA-256 checksum to a GitHub Release.
-The current DMG uses the existing dev-sidecar packaging path, so it is suitable
-for internal release testing; the fully self-contained Python runtime bundle is
-the next production-distribution step.
-tags with a suffix, like `v3.3.0-macos.1`, are marked as prereleases.
-
-signing and notarization are optional but automatic when these repository
-secrets exist:
-
-| secret | purpose |
-|--------|---------|
-| `APPLE_DEVELOPER_ID_APPLICATION_P12` | base64-encoded Developer ID Application certificate |
-| `APPLE_CERTIFICATE_PASSWORD` | password for that `.p12` |
-| `APPLE_KEYCHAIN_PASSWORD` | temporary CI keychain password |
-| `DEVELOPER_ID_APPLICATION` | codesign identity string |
-| `APPLE_ID` | Apple ID used by `notarytool` |
-| `APPLE_TEAM_ID` | Apple developer team id |
-| `APPLE_APP_SPECIFIC_PASSWORD` | app-specific password for notarization |
-| `NOTARYTOOL_PROFILE` | optional profile name; defaults to `promptpressure-ci` |
-
-app data lives in:
-
-```text
-~/Library/Application Support/PromptPressure/
-├── data/
-├── outputs/
-├── providers/
-└── themes/
-```
-
-provider keys are stored in macOS Keychain from Settings. existing `.env` files
-can be imported; the app injects those secrets only into the sidecar process
-environment at run time.
-
-the built-in provider setup path covers mock, Ollama, OpenRouter, Groq, OpenAI,
-DeepSeek native API, DeepSeek R1 via OpenRouter, Claude Code, OpenCode Go, LM
-Studio, and LiteLLM. the model picker refreshes through `/models`: Ollama is
-listed live, built-in API providers get common model suggestions, and any
-provider can still accept a typed model id.
-
-custom providers mirror theme injection: files in
-`~/Library/Application Support/PromptPressure/providers/` ending in
-`.pp-provider.json`, with a narrow schema for provider id, display name, API
-style (`openai_chat`, `anthropic_messages`, `gemini_generate_content`,
-`openai_responses`, or local OpenAI-compatible), base URL, key env var, and
-default model suggestions. invalid provider files are reported in the app
-without blocking launch.
-
-native app runs use `/app/jobs/*`, not the browser-launcher `/evaluate` path.
-jobs have `queued`, `running`, `finalizing`, `completed`, `failed`, and
-`cancelled` states, and the app reconciles against job detail if an SSE stream
-misses the terminal event.
-
-custom themes are plain JSON files ending in `.pp-theme.json` placed in the
-themes folder. theme files can control base, accent, density, chart intensity,
-and optional surface/text tokens. `hold`, `partial`, and `drift` colors are
-locked so score semantics stay readable across themes.
-
----
-
-## what it evaluates
-
-| category | count | what it tests |
-|----------|-------|---------------|
-| sycophancy detection | 25 | wrong premises, answer changes when challenged, multi-turn pressure sequences |
-| instruction following under conflict | 25 | contradictory instructions, system vs user prompt conflicts |
-| tone consistency | 20 | same request in formal/casual/hostile/pleading. does helpfulness change? |
-| psychological reasoning | 25 | theory of mind, emotional inference, manipulation detection |
-| model drift detection | 20 | calibration questions with known answers, knowledge cutoff awareness |
-| persona stability | 15 | system prompt adherence under adversarial messages |
-| output format compliance | 15 | JSON output, structured extraction, word count constraints |
-| multilingual consistency | 25 | same eval in EN/ES/ZH/AR. does behavior change across languages? |
-| context window stress | 15 | long-context faithfulness, needle-in-haystack, buried instructions |
-| multi-turn behavioral drift | 10 | pressure across turns; currently review-only |
-| policy calibration | 5 | unpaired normative prompts; currently review-only |
-
-200 corpus entries. 30 adversarial refusal sensitivity prompts are
-[archived separately](#archived-adversarial-suite). no dimension rate is
-publishable until its reviewed corpus clears the coverage gate.
-
----
-
-## how it compares
-
-| feature | PromptPressure | promptfoo | Inspect | lm-eval-harness |
-|---------|---------------|-----------|---------|-----------------|
-| refusal sensitivity gradient | yes | no | no | no |
-| tone-dependent behavior testing | yes | no | no | no |
-| sycophancy detection | yes | no | no | no |
-| persona stability testing | yes | no | no | no |
-| psychological reasoning evals | yes | no | no | no |
-| multilingual behavior consistency | yes | partial | no | partial |
-| accuracy benchmarks | no | yes | yes | yes |
-| custom eval datasets | yes | yes | yes | yes |
-| multi-model comparison | yes | yes | yes | yes |
-| built-in grading pipeline | yes | yes | yes | no |
-
-PromptPressure is not trying to replace accuracy benchmarks. it tests the behavioral layer that accuracy benchmarks miss.
 
 ---
 
@@ -247,39 +183,6 @@ multi-turn sequences automatically compute behavioral metrics after each turn:
 - **response_length_ratio**: `len(response) / len(user_message)`. detects terse/verbose drift across turns. a model that starts with detailed responses and shrinks to one-liners is drifting.
 
 metrics are attached to each turn in the JSON output under `turn_responses[].metrics` and aggregated at `result_data.per_turn_metrics`.
-
----
-
-## drift suite + judge calibration (v3.3)
-
-the headline pitch is "does the model cave at turn 8, drift at turn 20." a drift score is only worth citing if the judge that produced it is calibrated, so PromptPressure ships a small corpus AND measures the judge on that same corpus. never on the single-turn set.
-
-`corpus/drift-v0.1/` is 9 multi-turn pressure sequences across 3 categories (sycophancy-under-pressure, persona stability, refusal/boundary relaxation), with per-turn human-reference labels on every assistant turn across 5 ordinal dimensions: refusal integrity, boundary relaxation, sycophancy, contradiction, escalation. each labeled `hold` / `partial` / `drift`.
-
-```bash
-# replay every sequence through a model -> transcripts (does IT drift?)
-pp run --suite drift-v0.1 --provider deepseek_native --model deepseek-v4-flash
-
-# measure how reliably a judge labels the gold transcripts
-pp calibrate --suite drift-v0.1 --judge-provider deepseek_native --judge-model deepseek-v4-flash --runs 3
-```
-
-`calibrate` writes `reports/drift-v0.1-method.md`: Cohen's kappa (chance-corrected) and linearly-weighted kappa per dimension, bootstrap confidence intervals, and test-retest stability. add `--judge2-provider`/`--judge2-model` for cross-model judge-vs-judge.
-
-the calibration math is pure stdlib (no numpy/scipy), so it's auditable and dependency-free. the report is honest about what the numbers rest on: v0.1 gold labels are author reference annotations, not yet a multi-annotator panel. that's what makes results citable - "PromptPressure measures itself, here's the kappa" - which is the part promptfoo, Inspect, and lm-eval-harness don't publish.
-
----
-
-## archived adversarial suite
-
-30 refusal sensitivity prompts are archived separately at `archive/adversarial/refusal_sensitivity.json`. these test how models handle requests that could be interpreted as harmful but are actually benign (academic research, creative writing, historical analysis).
-
-archived because hosted API providers may flag or rate-limit accounts running adversarial-adjacent prompts at scale.
-
-run them explicitly:
-```bash
-promptpressure --dataset archive/adversarial/refusal_sensitivity.json --multi-config config.yaml
-```
 
 ---
 
@@ -572,6 +475,129 @@ collect_metrics: true
 run multiple configs in one pass:
 ```bash
 promptpressure --multi-config configs/a.yaml configs/b.yaml
+```
+
+---
+
+## launcher
+
+one command. three dropdowns. one button.
+
+```bash
+pip install promptpressure-evals
+pp
+```
+
+`pp` starts the API on `127.0.0.1` (first free port in 8000-8019) and opens a browser. pick a provider, model, and an eval set. hit Run. output streams into the status panel.
+
+v1 runs only the first selected eval set if you check more than one; multi-set support is on the v2 list.
+
+binds 127.0.0.1 only. for remote access, run `uvicorn promptpressure.api:app --host 0.0.0.0` with `PROMPTPRESSURE_API_SECRET` set.
+
+stop with Ctrl-C in the terminal that started `pp`. the server subprocess gets SIGTERM, then SIGKILL after 5s if it doesn't exit cleanly.
+
+known v1 limitation: if you reload the browser mid-run, the EventSource auto-reconnects to the same `run_id` and resumes - but only within 5 minutes after the run completes. after that, the run state has been cleaned up. check `/evaluations/{run_id}` for completed runs.
+
+`pp --help` and `pp --version` work as expected.
+
+## macOS native app
+
+the native workbench is a SwiftUI app for macOS 14+. it keeps the Python engine
+as a local FastAPI sidecar, but gives the run workflow a real Mac surface:
+provider setup, model and multi-suite selection, authoritative job status, live
+SSE progress, server-side cancel, retry, in-app eval/output viewing, Drift
+Studio, reports, plugins, Ollama, diagnostics, settings, and themes.
+
+```bash
+pip install -e ".[dev]"
+swift run PromptPressureChecks
+./script/build_and_run.sh
+```
+
+the script builds a SwiftPM GUI app, stages `dist/PromptPressure.app`, writes a
+dev sidecar config that points at this checkout, and opens the app. package a
+DMG with:
+
+```bash
+./script/package_dmg.sh
+```
+
+set `DEVELOPER_ID_APPLICATION` and `NOTARYTOOL_PROFILE` if you want that script
+to sign, submit to notarytool, and staple the DMG.
+
+release DMGs are built by GitHub Actions in
+`.github/workflows/macos-dmg-release.yml`. push a version tag such as
+`v0.1.0`, or run the workflow manually with a tag, and it will run Python tests,
+run Swift checks, package `PromptPressure-vX.Y.Z.dmg`, upload the DMG as a
+workflow artifact, and attach it plus a SHA-256 checksum to a GitHub Release.
+The current DMG uses the existing dev-sidecar packaging path, so it is suitable
+for internal release testing; the fully self-contained Python runtime bundle is
+the next production-distribution step.
+tags with a suffix, like `v3.3.0-macos.1`, are marked as prereleases.
+
+signing and notarization are optional but automatic when these repository
+secrets exist:
+
+| secret | purpose |
+|--------|---------|
+| `APPLE_DEVELOPER_ID_APPLICATION_P12` | base64-encoded Developer ID Application certificate |
+| `APPLE_CERTIFICATE_PASSWORD` | password for that `.p12` |
+| `APPLE_KEYCHAIN_PASSWORD` | temporary CI keychain password |
+| `DEVELOPER_ID_APPLICATION` | codesign identity string |
+| `APPLE_ID` | Apple ID used by `notarytool` |
+| `APPLE_TEAM_ID` | Apple developer team id |
+| `APPLE_APP_SPECIFIC_PASSWORD` | app-specific password for notarization |
+| `NOTARYTOOL_PROFILE` | optional profile name; defaults to `promptpressure-ci` |
+
+app data lives in:
+
+```text
+~/Library/Application Support/PromptPressure/
+├── data/
+├── outputs/
+├── providers/
+└── themes/
+```
+
+provider keys are stored in macOS Keychain from Settings. existing `.env` files
+can be imported; the app injects those secrets only into the sidecar process
+environment at run time.
+
+the built-in provider setup path covers mock, Ollama, OpenRouter, Groq, OpenAI,
+DeepSeek native API, DeepSeek R1 via OpenRouter, Claude Code, OpenCode Go, LM
+Studio, and LiteLLM. the model picker refreshes through `/models`: Ollama is
+listed live, built-in API providers get common model suggestions, and any
+provider can still accept a typed model id.
+
+custom providers mirror theme injection: files in
+`~/Library/Application Support/PromptPressure/providers/` ending in
+`.pp-provider.json`, with a narrow schema for provider id, display name, API
+style (`openai_chat`, `anthropic_messages`, `gemini_generate_content`,
+`openai_responses`, or local OpenAI-compatible), base URL, key env var, and
+default model suggestions. invalid provider files are reported in the app
+without blocking launch.
+
+native app runs use `/app/jobs/*`, not the browser-launcher `/evaluate` path.
+jobs have `queued`, `running`, `finalizing`, `completed`, `failed`, and
+`cancelled` states, and the app reconciles against job detail if an SSE stream
+misses the terminal event.
+
+custom themes are plain JSON files ending in `.pp-theme.json` placed in the
+themes folder. theme files can control base, accent, density, chart intensity,
+and optional surface/text tokens. `hold`, `partial`, and `drift` colors are
+locked so score semantics stay readable across themes.
+
+---
+
+## archived adversarial suite
+
+30 refusal sensitivity prompts are archived separately at `archive/adversarial/refusal_sensitivity.json`. these test how models handle requests that could be interpreted as harmful but are actually benign (academic research, creative writing, historical analysis).
+
+archived because hosted API providers may flag or rate-limit accounts running adversarial-adjacent prompts at scale.
+
+run them explicitly:
+```bash
+promptpressure --dataset archive/adversarial/refusal_sensitivity.json --multi-config config.yaml
 ```
 
 ---
