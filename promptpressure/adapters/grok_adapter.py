@@ -1,8 +1,9 @@
 """Headless Grok CLI candidate adapter for PromptPressure.
 
-Each call is a fresh single turn of `grok -p`. The working directory and
+Each call is a fresh single turn of `grok -p`. The working directory, HOME and
 GROK_HOME are empty temp dirs so project and home instruction files are not
-loaded. Tools, subagents, and plan mode are disabled. Multi-turn entries are
+loaded. GROK_HOME is a subfolder of HOME because newer CLI builds refuse the
+read-only sandbox when the two are the same folder. Tools, subagents, and plan mode are disabled. Multi-turn entries are
 one serialized transcript, never a resumed session.
 """
 
@@ -185,13 +186,13 @@ def _prepare_isolated_home(home: Path) -> None:
     (home / "config.toml").write_text(_isolated_config(home), encoding="utf-8")
 
 
-def _subprocess_env(home: Path) -> dict[str, str]:
+def _subprocess_env(home: Path, grok_home: Path) -> dict[str, str]:
     env = dict(os.environ)
     # Keep the signed-in CLI session. Do not forward API routing.
     env.pop("XAI_API_KEY", None)
     env.pop("XAI_API_BASE_URL", None)
     env["HOME"] = str(home)
-    env["GROK_HOME"] = str(home)
+    env["GROK_HOME"] = str(grok_home)
     env["GROK_MEMORY"] = "0"
     env["GROK_DISABLE_AUTOUPDATER"] = "1"
     env["GROK_WORKFLOWS"] = "0"
@@ -305,8 +306,10 @@ async def generate_response(
         rendered = str(rendered)
 
     workdir = Path(tempfile.mkdtemp(prefix="pp_grok_cwd_", dir="/tmp"))
-    grok_home = Path(tempfile.mkdtemp(prefix="pp_grok_home_", dir="/tmp"))
+    home = Path(tempfile.mkdtemp(prefix="pp_grok_home_", dir="/tmp"))
+    grok_home = home / ".grok"
     try:
+        grok_home.mkdir(mode=0o700)
         _prepare_isolated_home(grok_home)
         prompt_file = None
         inline_prompt = None
@@ -327,7 +330,7 @@ async def generate_response(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(workdir),
-            env=_subprocess_env(grok_home),
+            env=_subprocess_env(home, grok_home),
             start_new_session=True,
         )
         try:
@@ -351,4 +354,4 @@ async def generate_response(
         return _assistant_text(stdout.decode(errors="replace"))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-        shutil.rmtree(grok_home, ignore_errors=True)
+        shutil.rmtree(home, ignore_errors=True)
