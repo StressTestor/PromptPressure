@@ -5,7 +5,9 @@ import importlib
 import json
 import os
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -536,6 +538,89 @@ def test_half_written_line_is_left_for_the_next_read(recordings):
         handle.write('{"e": "rep')
     rows, offset = live_api.read_events(path)
     assert kinds(rows) == ["run_start"] and offset == whole
+
+
+async def test_run_list_skips_the_deltas_a_run_writes(recordings):
+    with turn() as sink:
+        for chunk in ("Hel", "lo", ' "e": "entry_end" é'):
+            sink.text(chunk)
+            sink.flush()
+    path = recordings / "run-1.jsonl"
+    everything, end = live_api.read_events(path)
+    assert kinds(everything).count("delta") == 3
+    rows, offset = live_api.read_events(path, deltas=False)
+    assert offset == end == path.stat().st_size
+    assert rows == [row for row in everything if row["e"] != "delta"]
+
+
+def test_run_list_counts_past_odd_and_broken_lines(recordings):
+    path = write_run(recordings)
+    good = json.dumps({"e": "entry_end", "key": 0, "ok": True}) + "\n"
+    odd = [
+        '{"e":"delta","t":1,"text":"compact"}\n',        # parsed, then ignored
+        '{"t": 1, "e": "delta"}\n',
+        '{"e": "delta", "t": 1, "te' + good,             # a torn write took this entry with it
+        "\x00\x00not json\n",
+        '{"e": "delta-like", "t": 1}\n',
+        "\n",
+    ]
+    with path.open("a") as handle:
+        handle.write(good + good.join(odd) + good + '{"e": "delta", "t": 1.5, "key')
+    index = live_api.LiveIndex()
+    assert index.summary(path)["done"] == len(odd) + 1
+    with path.open("a") as handle:
+        handle.write('": 0}\n' + good)
+    assert index.summary(path)["done"] == len(odd) + 2
+
+
+def test_two_requests_do_not_count_an_entry_twice(recordings, monkeypatch):
+    path = write_run(recordings, "run-1", *DELTAS)
+    both_read = threading.Barrier(2)
+
+    def read_together(*args, **kwargs):
+        result = read(*args, **kwargs)
+        try:
+            both_read.wait(timeout=0.3)
+        except threading.BrokenBarrierError:
+            pass
+        return result
+
+    read = live_api.read_events
+    monkeypatch.setattr(live_api, "read_events", read_together)
+    index = live_api.LiveIndex()
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(index.summary, [path, path]))
+    row = index.summary(path)
+    assert (row["done"], row["failed"]) == (1, 1)
+
+
+async def test_waiting_run_lists_leave_threads_for_other_routes(workspace, recordings, monkeypatch):
+    import promptpressure.api as api
+
+    importlib.reload(api)
+    write_run(recordings, "run-1", *DELTAS)
+    reading, release = threading.Event(), threading.Event()
+
+    def slow_read(*args, **kwargs):
+        reading.set()
+        release.wait(timeout=10)
+        return read(*args, **kwargs)
+
+    read = live_api.read_events
+    monkeypatch.setattr(live_api, "read_events", slow_read)
+    transport = httpx.ASGITransport(app=api.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        paths = ["/live/runs", "/live/archive"] * 40  # twice the worker threads
+        polls = [asyncio.create_task(http.get(path)) for path in paths]
+        try:
+            assert await asyncio.to_thread(reading.wait, 5)
+            other = await asyncio.wait_for(http.get("/live/configs"), timeout=3)
+        finally:
+            release.set()
+            answers = await asyncio.gather(*polls)
+    assert other.status_code == 200
+    assert {answer.status_code for answer in answers} == {200}
+    assert {answer.json()["runs"][0]["done"] for answer in answers[::2]} == {1}
 
 
 def test_unfinished_text_survives_compaction():
