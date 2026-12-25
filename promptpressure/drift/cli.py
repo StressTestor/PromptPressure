@@ -49,6 +49,8 @@ async def cmd_run(args) -> int:
     adapter_fn = load_adapter(args.provider)
     cfg = _build_config(args.model, args.temperature, None, args.provider)
 
+    cfg["_live_stream"] = args.stream
+
     print(f"running suite {suite.name}: {len(suite.sequences)} sequences "
           f"through {args.provider}/{args.model}")
     result = await runner.run_suite(
@@ -165,6 +167,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--concurrency", type=int, default=3)
     run.add_argument("--turn-delay", type=float, default=0.0)
     run.add_argument("--timeout", type=float, default=90.0)
+    run.add_argument("--stream", action="store_true",
+                     help="request token streaming for the live viewer")
     run.add_argument("--out", default=None, help="output dir (default outputs/drift/<suite>/...)")
 
     cal = sub.add_parser("calibrate", help="measure judge reliability on a suite")

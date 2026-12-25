@@ -11,5 +11,8 @@ Tests verifying the prod auth path should set PROMPTPRESSURE_API_SECRET via
 monkeypatch.setenv() and importlib.reload(promptpressure.api) inside the test.
 """
 import os
+import tempfile
 
 os.environ.setdefault("PROMPTPRESSURE_DEV_NO_AUTH", "1")
+# Keep test runs out of the real live viewer.
+os.environ["PROMPTPRESSURE_LIVE_DIR"] = tempfile.mkdtemp(prefix="pp_live_tests_")

@@ -17,6 +17,9 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from promptpressure import live
+from promptpressure.adapters.streaming import communicate
+
 
 _PROCESS_CLEANUP_TIMEOUT = 5.0
 _DISABLED_FEATURES = (
@@ -127,6 +130,20 @@ def build_codex_command(
     return command
 
 
+def _show_event(event: dict) -> None:
+    """Pass one ``codex exec --json`` line to the viewer.
+
+    Codex reports whole items, so its replies arrive in one piece.
+    """
+    if event.get("type") != "item.completed":
+        return
+    item = event.get("item") or {}
+    if item.get("type") == "reasoning" and item.get("text"):
+        live.emit_thinking(item["text"] + "\n\n")
+    elif item.get("type") == "agent_message":
+        live.emit_text(item.get("text"))
+
+
 async def _kill_process_group(process) -> None:
     pid = getattr(process, "pid", None)
     try:
@@ -187,7 +204,8 @@ async def generate_response(
         )
         try:
             stdout, stderr = await asyncio.wait_for(
-                process.communicate(input=stdin_prompt.encode()), timeout=timeout
+                communicate(process, _show_event, input=stdin_prompt.encode()),
+                timeout=timeout,
             )
         except asyncio.TimeoutError:
             await _kill_process_group(process)

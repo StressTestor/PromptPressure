@@ -13,6 +13,7 @@ import os
 import re
 import httpx
 import asyncio
+from promptpressure.adapters.streaming import post_chat
 from promptpressure.rate_limit import AsyncRateLimiter
 
 
@@ -55,9 +56,7 @@ async def generate_response(prompt, model_name="deepseek/deepseek-r1", config=No
     await AsyncRateLimiter.wait("openrouter", rate=10.0, burst=10.0)
 
     async with httpx.AsyncClient(timeout=timeout_s) as client:
-        response = await client.post(endpoint, headers=headers, json=data)
-        response.raise_for_status()
-        result = response.json()
+        result = await post_chat(client, endpoint, headers=headers, data=data)
 
     choices = result.get("choices") or []
     if not choices:

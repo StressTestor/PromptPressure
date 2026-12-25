@@ -7,6 +7,7 @@ Handles API calls to OpenAI for LLM completion.
 import os
 import httpx
 import asyncio
+from promptpressure.adapters.streaming import post_chat
 from promptpressure.rate_limit import AsyncRateLimiter
 
 async def generate_response(prompt, model_name="gpt-4-1106-preview", config=None, messages=None):
@@ -39,6 +40,5 @@ async def generate_response(prompt, model_name="gpt-4-1106-preview", config=None
     await AsyncRateLimiter.wait("openai", rate=10.0, burst=10.0)
     
     async with httpx.AsyncClient(timeout=60.0) as client:
-        response = await client.post(endpoint, headers=headers, json=data)
-        response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+        result = await post_chat(client, endpoint, headers=headers, data=data)
+        return result["choices"][0]["message"]["content"]

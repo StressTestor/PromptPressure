@@ -9,6 +9,7 @@ from contextvars import ContextVar
 
 import httpx
 import asyncio
+from promptpressure.adapters.streaming import post_chat
 from promptpressure.rate_limit import AsyncRateLimiter
 from promptpressure.resilience import EmptyAssistantContentError
 
@@ -71,9 +72,7 @@ async def generate_response(prompt, model_name="openai/gpt-oss-20b:free", config
     
     timeout = config.get("timeout", 60.0) if config else 60.0
     async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(endpoint, headers=headers, json=data)
-        response.raise_for_status()
-        result = response.json()
+        result = await post_chat(client, endpoint, headers=headers, data=data)
         _last_usage.set(result.get("usage") or {})
         choices = result.get("choices") or []
         if not choices:

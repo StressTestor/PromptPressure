@@ -20,7 +20,7 @@ PromptPressure is a behavioral eval harness for LLMs -- measures refusal sensiti
 | templating | jinja2 | >=3.1,<4.0 |
 | metrics export | prometheus-client | >=0.20,<1.0 |
 | config files | pyyaml | >=6.0,<7.0 |
-| frontend | vanilla JS + Tailwind CDN | - |
+| frontend | vanilla JS and CSS, no build step | - |
 | native app | SwiftUI + SwiftPM | macOS 14+ |
 | test runner | pytest + pytest-asyncio | >=7.0 / >=0.21 |
 
@@ -40,6 +40,8 @@ PromptPressure/
 │   ├── api.py                # FastAPI app, all routes, auth gate, RunBus wiring
 │   ├── launcher.py           # `pp` CLI: port discovery, subprocess spawn, browser open
 │   ├── launcher_translate.py # LauncherRequest pydantic model + Settings dict translation
+│   ├── live.py               # per-run JSONL recording read by the viewer
+│   ├── live_api.py           # /live routes: recordings, saved results, start
 │   ├── run_bus.py            # per-run SSE event channel with TTL reaping
 │   ├── cli.py                # headless runner called by both CLI and api background task
 │   ├── config.py             # Settings (pydantic-settings), cached get_config()
@@ -87,7 +89,7 @@ PromptPressure/
 │   │   └── cli.py            # `pp run` / `pp calibrate`
 │   ├── monitoring/           # prometheus / health monitoring hooks
 │   ├── plugins/              # plugin system (PluginManager, install/list)
-│   ├── frontend/             # packaged launcher HTML, JavaScript, and CSS
+│   ├── frontend/             # live run viewer HTML, JavaScript, and CSS
 │   └── templates/            # jinja2 report templates
 ├── tests/                    # pytest suite
 │   ├── conftest.py           # sets PROMPTPRESSURE_DEV_NO_AUTH=1 for all tests
@@ -186,6 +188,12 @@ run_eval_background:
 native clients can call `POST /evaluations/{run_id}/cancel`; `RunBus` marks the
 run cancelled, cancels the registered asyncio task, and emits a final
 `event: cancelled` SSE frame.
+
+### live run recordings
+
+`run_evaluation_suite` and the drift runner write each run to `<live dir>/<run id>.jsonl` through `live.py`, whichever process they run in. `/live/runs/{id}/stream` tails that file, so any number of viewers can watch one run and a reconnect continues from its last byte offset. the running process touches the file every 5 seconds. a recording with no `run_end`, and either a dead process or no touch for 30 seconds, shows as interrupted.
+
+adapters send tokens and thinking to the current turn with `live.emit_text` and `live.emit_thinking`. `adapters/streaming.py` turns each provider's stream back into the body its non-streaming call returns, so scoring sees the same shape either way.
 
 ### SSE event types
 
@@ -459,6 +467,13 @@ exporter. File-based metrics remain available.
 | `/app/jobs/evaluations` | POST | none | start native evaluation job with multi-suite selection |
 | `/app/jobs/drift/run` | POST | none | run drift suite through a model |
 | `/app/jobs/drift/calibrate` | POST | none | run drift judge calibration |
+| `/live/runs` | GET | bearer | list recorded runs, newest first |
+| `/live/runs/{id}` | GET | bearer | one run's events plus the byte offset they end at |
+| `/live/runs/{id}/stream` | GET | bearer | SSE tail of the recording from `after` or `Last-Event-ID` |
+| `/live/archive` | GET | bearer | list result bundles on disk |
+| `/live/archive/{id}` | GET | bearer | one result bundle as run events |
+| `/live/configs` | GET | bearer | saved configs with prompt counts per tier |
+| `/live/start` | POST | bearer | start a saved config as an app job |
 | `/ollama/health` | GET | none | ollama health probe |
 | `/ollama/models` | GET | bearer | list installed ollama models |
 | `/ollama/models/pull` | POST | bearer | pull a model (confirmation required) |
@@ -614,7 +629,7 @@ runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
 | port-discovery TOCTOU window | `find_free_port` releases the socket before uvicorn re-binds it; another process could grab the port in that window | low priority on dev machines. fix is `subprocess.Popen(..., pass_fds=[fd])` to hand the bound socket to the subprocess. tracked in TODOS.md |
 | `EventSource.onmessage` doesn't fire for named events | the SSE spec: `onmessage` only fires for events with no `event:` field | use `addEventListener("start_prompt", ...)` etc. for named events. `onmessage` catches only unnamed data frames |
 | native app DMG runs as a dev-sidecar package | the current packaging path writes `sidecar-dev.json` pointing at the checkout/runtime used to build the app | fine for CI artifacts and internal testing; production distribution still needs bundled Python runtime/engine work |
-| `next build` (if frontend ever gets a build step) | N/A currently -- frontend is static HTML/JS with Tailwind CDN | no build step needed today |
+| `next build` (if frontend ever gets a build step) | N/A currently -- frontend is static HTML, CSS, and JS | no build step needed today |
 | `pp --new` not implemented | `find_free_port` reuse logic not yet wired to a flag | tracked in TODOS.md |
 | native app launches but sidecar cannot import FastAPI | the selected Python executable lacks PromptPressure dependencies | install Python deps in `.venv`, then rebuild/run so `sidecar-dev.json` points at `.venv/bin/python` |
 | custom theme file is ignored | filename does not end in `.pp-theme.json` | rename it and reload themes |

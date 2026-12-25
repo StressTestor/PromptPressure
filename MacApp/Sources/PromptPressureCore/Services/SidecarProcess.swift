@@ -58,7 +58,8 @@ public final class SidecarProcess: ObservableObject {
         process.arguments = [
             "-m", "uvicorn", "promptpressure.api:app",
             "--host", "127.0.0.1",
-            "--port", "\(port)"
+            "--port", "\(port)",
+            "--no-access-log"
         ]
 
         var environment = ProcessInfo.processInfo.environment
@@ -71,9 +72,13 @@ public final class SidecarProcess: ObservableObject {
         environment.merge(extraEnvironment) { _, new in new }
         process.environment = environment
 
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
+        // Nothing reads the sidecar's output while it runs, and an unread pipe
+        // blocks the sidecar once it fills, so send the output to a file.
+        let logFile = paths.data.appendingPathComponent("sidecar.log")
+        FileManager.default.createFile(atPath: logFile.path, contents: nil)
+        let log = (try? FileHandle(forWritingTo: logFile)) ?? .nullDevice
+        process.standardOutput = log
+        process.standardError = log
 
         statusText = "Not Connected"
         isConnected = false

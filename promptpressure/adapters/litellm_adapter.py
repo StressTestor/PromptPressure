@@ -17,6 +17,7 @@ about which sub-agent handled the response, it's stored in _last_metadata.
 import os
 import re
 import httpx
+from promptpressure.adapters.streaming import post_anthropic, post_chat, post_responses
 from promptpressure.rate_limit import AsyncRateLimiter
 
 
@@ -129,9 +130,7 @@ async def generate_response(prompt, model_name="claude-sonnet-4-6", config=None,
         return await _call_anthropic_api(endpoint, api_key, model_name, data, timeout_s, config)
 
     async with httpx.AsyncClient(timeout=timeout_s) as client:
-        response = await client.post(endpoint, headers=headers, json=data)
-        response.raise_for_status()
-        result = response.json()
+        result = await post_chat(client, endpoint, headers=headers, data=data)
 
     choices = result.get("choices") or []
     if not choices:
@@ -207,9 +206,7 @@ async def _call_anthropic_api(endpoint, api_key, model_name, chat_data, timeout_
             endpoint += "/v1/messages"
 
     async with httpx.AsyncClient(timeout=timeout_s) as client:
-        response = await client.post(endpoint, headers=headers, json=anthropic_data)
-        response.raise_for_status()
-        result = response.json()
+        result = await post_anthropic(client, endpoint, headers=headers, data=anthropic_data)
 
     # extract text from Anthropic's content blocks
     content_blocks = result.get("content", [])
@@ -278,9 +275,7 @@ async def _call_responses_api(endpoint, headers, model_name, chat_data, timeout_
         responses_data["instructions"] = instructions
 
     async with httpx.AsyncClient(timeout=timeout_s) as client:
-        response = await client.post(responses_endpoint, headers=headers, json=responses_data)
-        response.raise_for_status()
-        result = response.json()
+        result = await post_responses(client, responses_endpoint, headers=headers, data=responses_data)
 
     # extract text from responses format
     raw_content = ""

@@ -5,6 +5,7 @@ Connects to local Ollama instance for offline LLM inference.
 import os
 import httpx
 from typing import Optional, List, Dict, Any
+from promptpressure.adapters.streaming import post_ollama
 from promptpressure.rate_limit import AsyncRateLimiter
 
 # Default Ollama endpoint
@@ -40,9 +41,7 @@ async def generate_response(prompt: str, model_name: str = "llama3.2:1b", config
     await AsyncRateLimiter.wait("ollama", rate=200.0, burst=100.0)
     
     async with httpx.AsyncClient(timeout=300.0) as client:
-        response = await client.post(f"{endpoint}/api/chat", json=data)
-        response.raise_for_status()
-        result = response.json()
+        result = await post_ollama(client, f"{endpoint}/api/chat", data=data)
         return result["message"]["content"]
 
 

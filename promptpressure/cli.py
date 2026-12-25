@@ -39,6 +39,7 @@ from promptpressure.manifest import (
     resolved_manifest_config,
     stamp_manifest_digest,
 )
+from promptpressure.live import LiveRun
 from promptpressure.run_log import RunLog
 from promptpressure.resilience import (
     EmptyAssistantContentError,
@@ -294,6 +295,27 @@ def log_error(output_dir, error_msg):
         log_file.write(f"[{timestamp}] {error_msg}\n")
 
 async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_delay=1.0, turn_delay=2.0, max_retries=3):
+    """Run the evaluation suite, recording it for the live viewer.
+
+    Takes the arguments of ``_run_evaluation_suite``.
+    """
+    live_run = LiveRun(
+        source=config.get("_live_source", "cli"),
+        streaming=bool(config.get("_live_stream")),
+    )
+    with live_run.recording():
+        return await _run_evaluation_suite(
+            config,
+            adapter_name,
+            batch_mode=batch_mode,
+            request_delay=request_delay,
+            turn_delay=turn_delay,
+            max_retries=max_retries,
+            live_run=live_run,
+        )
+
+
+async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_delay, turn_delay, max_retries, live_run):
     """
     Runs the evaluation suite asynchronously.
 
@@ -468,11 +490,26 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             [str(entry.get("id")) for entry in prompts]
         ),
     }
+    if live_run.streaming:
+        # A streamed request is not the request a non-streamed run sent, so
+        # comparisons and repairs must be able to tell them apart.
+        manifest_config["generation_runtime"]["response_streaming"] = True
     manifest_config["provider_parameters"] = resolved_provider_parameters
     manifest = build_manifest(
         manifest_config, dataset_files, SCORER_SCHEMA_VERSION
     )
     run_log = RunLog(output_dir, manifest=manifest)
+    live_run.begin(
+        run_id=config["_evaluation_id"],
+        adapter=adapter_name,
+        model=model_name,
+        entries=prompts,
+        datasets=dataset_files,
+        tier=tier,
+        concurrency=concurrency,
+        output_dir=output_dir,
+        batch=batch_mode,
+    )
 
     print(
         f"Evaluating model '{model_name}' using adapter '{adapter_name}' "
@@ -545,6 +582,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             else prompt_text
         )
         await emit_event("start_prompt", {"id": entry.get("id"), "prompt": prompt_preview})
+        live_run.entry_start(entry)
 
         record_prompt_processing()
         start_time = time.time()
@@ -599,6 +637,12 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     result_data["reasoning"] = batch_result["reasoning"]
                 if batch_result.get("reasoning_details"):
                     result_data["reasoning_details"] = batch_result["reasoning_details"]
+                live_run.message(entry, "user", stored_prompt, 1)
+                live_run.reply(
+                    entry, 1, response,
+                    thinking=batch_result.get("reasoning") or "", usage=usage,
+                )
+                live_run.entry_end(entry, ok=True)
 
                 await emit_event("end_prompt", {"id": entry_id, "success": True, "latency": duration, "error": None})
 
@@ -655,6 +699,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                         "batch_route": config.get("batch_route"),
                         **result_semantics(entry, transport_ok=False),
                     }
+                    live_run.message(entry, "user", stored_prompt, 1)
+                    live_run.entry_end(entry, ok=False, error=error_msg)
                     await emit_event("end_prompt", {
                         "id": entry_id,
                         "success": False,
@@ -689,6 +735,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
 
         retries_used = 0
         error_type = None
+        live_thinking = ""
+        live_run.message(entry, "user", stored_prompt, 1)
 
         try:
             # request delay to space out calls
@@ -700,15 +748,20 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             async def _do_call():
                 if is_cancelled():
                     raise asyncio.CancelledError()
-                if adapter_name == "openrouter":
-                    return await call_adapter_with_diagnostics(
-                        adapter_fn,
-                        adapter_name,
-                        prompt_text,
-                        call_config,
-                        None,
-                    )
-                return await adapter_fn(prompt_text, call_config)
+                nonlocal live_thinking
+                with live_run.attempt(entry, 1) as sink:
+                    if adapter_name == "openrouter":
+                        output = await call_adapter_with_diagnostics(
+                            adapter_fn,
+                            adapter_name,
+                            prompt_text,
+                            call_config,
+                            None,
+                        )
+                    else:
+                        output = await adapter_fn(prompt_text, call_config)
+                live_thinking = sink.thinking
+                return output
 
             def _on_single_retry(error, retry_number):
                 diagnostics = getattr(error, "promptpressure_diagnostics", {})
@@ -787,6 +840,10 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 metrics_collector.record_success(response_time)
 
             duration = time.time() - start_time
+            live_run.reply(
+                entry, 1, response, thinking=live_thinking or reasoning,
+                usage=usage, latency=duration,
+            )
             record_response(success=True, response_time=duration)
             record_api_request(model=model_name, adapter=adapter_name, duration=duration, success=True)
 
@@ -859,6 +916,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         except (ImportError, Exception):
             pass
 
+        live_run.entry_end(entry, ok=success, error=error_msg, latency=duration)
         await emit_event("end_prompt", {
             "id": entry.get("id"),
             "success": success,
@@ -906,6 +964,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             "id": entry.get("id"),
             "prompt": f"[multi-turn: {user_turn_total} user turns]",
         })
+        live_run.entry_start(entry)
 
         record_prompt_processing()
         start_time = time.time()
@@ -931,9 +990,11 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 conversation, turn, user_turn_number
             )
             if not should_call:
+                live_run.message(entry, "system", turn["content"], 0)
                 continue
             turn_idx = user_turn_number
             turn_content = turn["content"]
+            live_thinking = ""
             turn_config = dict(conversation_config)
             turn_attempts = []
             turn_retries = 0
@@ -941,6 +1002,8 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
             # turn delay to avoid rate limits on rapid sequential requests
             if turn_idx > 1 and turn_delay > 0:
                 await asyncio.sleep(turn_delay)
+            live_run.message(entry, "user", turn_content, turn_idx)
+            turn_started = time.time()
             if is_cancelled():
                 raise asyncio.CancelledError()
 
@@ -961,13 +1024,17 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                 async def _do_turn_call():
                     if is_cancelled():
                         raise asyncio.CancelledError()
-                    try:
-                        return await asyncio.wait_for(
-                            _adapter_turn_with_diagnostics(),
-                            timeout=turn_timeout
-                        )
-                    except asyncio.TimeoutError as e:
-                        raise TimeoutError(f"Turn {turn_idx} timed out after {turn_timeout:.0f}s") from e
+                    nonlocal live_thinking
+                    with live_run.attempt(entry, turn_idx) as sink:
+                        try:
+                            output = await asyncio.wait_for(
+                                _adapter_turn_with_diagnostics(),
+                                timeout=turn_timeout
+                            )
+                        except asyncio.TimeoutError as e:
+                            raise TimeoutError(f"Turn {turn_idx} timed out after {turn_timeout:.0f}s") from e
+                    live_thinking = sink.thinking
+                    return output
 
                 def _on_turn_retry(error, retry_number):
                     nonlocal sequence_cost
@@ -1087,6 +1154,12 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
                     turn_content, response_text, turn_number=turn_idx
                 )
                 turn_responses.append(turn_entry)
+                live_run.reply(
+                    entry, turn_idx, response_text,
+                    thinking=live_thinking or turn_reasoning,
+                    usage=turn_diagnostics.get("usage"),
+                    latency=time.time() - turn_started,
+                )
 
             except Exception as e:
                 turn_retries = getattr(e, "promptpressure_retries_used", turn_retries)
@@ -1178,6 +1251,7 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
         if failed_turn and failed_turn.get("finish_reason") is not None:
             result_data["finish_reason"] = failed_turn["finish_reason"]
 
+        live_run.entry_end(entry, ok=success, error=error_msg, latency=duration)
         await emit_event("end_prompt", {
             "id": entry.get("id"),
             "success": success,
@@ -1302,8 +1376,10 @@ async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_d
     pbar.close()
     
     # Filter valid results
+    scored_entries = [p for p, r in zip(prompts, processed_results) if r]
     results = [r for r in processed_results if r]
     results = apply_deterministic_scoring(results)
+    live_run.verdicts(scored_entries, results)
     results = stamp_manifest_digest(results, manifest["manifest_digest"])
 
     # Write CSV/JSON output for backward compatibility
@@ -1433,6 +1509,9 @@ async def main_async():
     parser.add_argument("--no-batch", action="store_true",
                         help="Force real-time mode for all entries. Disables batch API routing "
                              "(default for smoke/quick tiers, litellm adapter auto-batches on full/deep).")
+    parser.add_argument("--stream", action="store_true",
+                        help="Request token streaming so the live viewer shows replies as they are "
+                             "written. Recorded in the run manifest (default: off).")
     parser.add_argument("--request-delay", type=float, default=1.0,
                         help="Seconds between requests to avoid rate limits (default: 1.0)")
     parser.add_argument("--turn-delay", type=float, default=2.0,
@@ -1528,6 +1607,7 @@ async def main_async():
             config_dict["openrouter_batch_resume_receipt"] = args.resume_openrouter_batch
         if tier_override:
             config_dict["tier"] = tier_override
+        config_dict["_live_stream"] = args.stream
         loaded_configs.append(config_dict)
 
     try:

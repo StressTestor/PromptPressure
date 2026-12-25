@@ -13,6 +13,10 @@ human rubric review and dimension coverage.
 - installed `ppcompare` command for manifest-matched diagnostic comparisons
 - installed `ppagree` command that attaches two-judge agreement records to judged rows for the publication gate
 - OpenRouter Batch API submission, durable status receipts, and hybrid routing for independent versus dependent sequences
+- live run viewer at `/` and as the macOS app's first screen: runs read as a chat with the thinking trace in a dropdown, for app runs, terminal runs, and saved results
+- `--stream` on `promptpressure` and `pp run` requests tokens from the provider. off by default, and recorded in the run manifest
+- `/live` API routes for recordings, saved results, and starting a saved config
+- CI job that builds the macOS app and runs its checks
 - reproducible OpenRouter configs for Muse Spark 1.3 Contributor and Gemini 3.8 Flash batch
 
 ### changed
@@ -21,6 +25,8 @@ human rubric review and dimension coverage.
 - malformed scorer specs, mismatched judge provenance, incomparable manifests, and reused run directories fail closed
 - single-replicate comparisons are explicitly `diagnostic_only`; no new model ranking is published
 - contributor-tier routes require an explicit public/synthetic data acknowledgement
+- the browser launcher page is replaced by the viewer
+- the macOS app writes sidecar output to `sidecar.log` instead of a pipe nothing reads, which could block the sidecar once it filled
 - dropped connections now retry and count as infra errors instead of model errors; transport timeouts with blank messages also count as infra, and are still not retried
 - the rate limiter now holds its configured rate instead of running at about double it; adapter rates are doubled to match, so real request speed is unchanged (OpenRouter stays near 10 requests per second)
 - OpenRouter reasoning details are preserved across dependent turns, and Claude Code session resumes are scoped by evaluation and model

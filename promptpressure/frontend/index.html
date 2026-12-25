@@ -1,74 +1,112 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PromptPressure Launcher</title>
-  <link rel="stylesheet" href="/tailwind.css" />
-  <link rel="stylesheet" href="/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light dark">
+  <title>PromptPressure</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="theme.js"></script>
 </head>
-<body class="bg-slate-900 text-slate-100 min-h-screen">
-  <main class="max-w-3xl mx-auto p-6 space-y-6">
-    <header>
-      <h1 class="text-2xl font-bold">PromptPressure</h1>
-      <p class="text-slate-400 text-sm">Pick a provider, model, and dataset. Hit Run.</p>
-    </header>
+<body>
+  <aside class="rail" id="rail" aria-label="Runs">
+    <div class="brand">
+      <img src="icon.svg" alt="" width="24" height="24">
+      <span>PromptPressure</span>
+      <button class="icon-button" id="theme" title="Switch theme" aria-label="Switch theme">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path class="fill" d="M10 3.5a6.5 6.5 0 0 1 0 13z"/></svg>
+      </button>
+    </div>
+    <button class="primary" id="new-run" title="New run (N)">New run</button>
+    <nav id="runs"></nav>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
 
-    <section id="loading" class="text-slate-400" aria-live="polite">Loading providers and datasets…</section>
+  <main>
+    <div class="banner" id="offline" role="status" hidden>Lost the connection to PromptPressure. Trying again.</div>
 
-    <section id="empty" class="hidden text-amber-400 space-y-2" role="alert" aria-live="assertive">
-      <p class="font-medium">No providers reachable.</p>
-      <ul id="empty-hints" class="list-disc list-inside text-sm space-y-1"></ul>
-      <p class="text-sm text-slate-400">Fix one of the above, then refresh.</p>
+    <section class="welcome" id="welcome" hidden>
+      <h1>No runs yet</h1>
+      <p>Start one here, or run <code>promptpressure</code> in a terminal and it shows up on its own.</p>
+      <div class="row">
+        <button class="primary" id="welcome-start">New run</button>
+        <button id="welcome-demo">Try a simulated run</button>
+      </div>
+      <p class="hint">The simulated run uses the mock provider. It calls no model and costs nothing.</p>
     </section>
 
-    <form id="run-form" class="hidden space-y-4">
-      <div>
-        <label for="provider" class="block text-sm font-medium mb-1">Provider</label>
-        <select id="provider" class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2"></select>
-      </div>
-
-      <div role="group" aria-labelledby="model-label">
-        <span id="model-label" class="block text-sm font-medium mb-1">Model</span>
-        <input id="model" list="model-suggestions"
-               aria-labelledby="model-label"
-               class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 hidden" />
-        <select id="model-select"
-                aria-labelledby="model-label"
-                class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 hidden"></select>
-        <datalist id="model-suggestions"></datalist>
-        <p id="model-note" class="text-xs text-slate-500 mt-1" aria-live="polite"></p>
-      </div>
-
-      <fieldset>
-        <legend class="text-sm font-medium mb-1">Eval sets</legend>
-        <div id="eval-sets" class="space-y-1"></div>
-      </fieldset>
-
-      <div class="flex gap-2">
-        <button id="run-btn" type="submit"
-                aria-busy="false"
-                class="bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 px-4 py-2 rounded font-medium">
-          Run
+    <section class="viewer" id="viewer" hidden>
+      <header class="run-head">
+        <button class="icon-button" id="open-rail" aria-label="Show runs">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/></svg>
         </button>
-        <button id="cancel-btn" type="button"
-                class="bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 px-4 py-2 rounded font-medium hidden">
-          Cancel
-        </button>
-      </div>
-    </form>
+        <div class="run-title">
+          <h1 id="title"></h1>
+          <p id="subtitle"></p>
+        </div>
+        <div class="run-actions">
+          <button id="thinking-all" aria-pressed="false" title="Open every thinking trace (T)">Show thinking</button>
+          <button id="toggle-outline" aria-pressed="true" title="Show the prompt list">Prompts</button>
+          <button class="danger" id="stop" hidden>Stop run</button>
+        </div>
+      </header>
+      <div class="strip" id="strip" role="group" aria-label="Every prompt in this run"></div>
+      <div class="counts" id="counts"></div>
+      <p class="notice" id="run-error" role="alert" hidden></p>
 
-    <section>
-      <h2 class="text-sm font-medium text-slate-300 mb-2">Status</h2>
-      <pre id="status-panel"
-           class="bg-slate-800 border border-slate-700 rounded p-3 text-xs whitespace-pre-wrap min-h-32 max-h-96 overflow-auto"
-           role="log"
-           aria-live="off"
-           aria-relevant="additions"
-           aria-label="Run status log"></pre>
+      <div class="body">
+        <div class="feed" id="feed" tabindex="-1">
+          <div class="feed-inner" id="feed-inner"></div>
+        </div>
+        <button class="jump" id="jump" hidden>Jump to live</button>
+        <aside class="outline" id="outline" aria-label="Prompts">
+          <input type="search" id="search" placeholder="Search prompts and replies" aria-label="Search prompts and replies">
+          <div id="outline-list"></div>
+        </aside>
+      </div>
     </section>
   </main>
 
-  <script src="/app.js"></script>
+  <dialog id="start-dialog" aria-labelledby="start-title">
+    <form method="dialog" id="start-form">
+      <div class="dialog-head">
+        <h2 id="start-title">New run</h2>
+        <button type="button" class="icon-button" id="start-close" aria-label="Close">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg>
+        </button>
+      </div>
+      <div class="segmented" role="radiogroup" aria-label="How to set up the run">
+        <label><input type="radio" name="mode" value="config" checked><span>Saved config</span></label>
+        <label><input type="radio" name="mode" value="custom"><span>Pick a model</span></label>
+      </div>
+      <div data-mode="config">
+        <label class="field">Config<select id="config"></select></label>
+      </div>
+      <div data-mode="custom" hidden>
+        <label class="field">Provider<select id="provider"></select></label>
+        <label class="field">Model<input id="model" list="models" autocomplete="off" spellcheck="false"></label>
+        <datalist id="models"></datalist>
+        <label class="field">Prompt set<select id="dataset"></select></label>
+      </div>
+      <fieldset class="field">
+        <legend>Size</legend>
+        <div class="segmented" id="tiers"></div>
+      </fieldset>
+      <label class="check" id="stream-row">
+        <input type="checkbox" id="stream" checked>
+        <span>Show replies word by word<small>Sends a streaming request. The run manifest records it, so this run won't compare with non-streamed ones.</small></span>
+      </label>
+      <p class="notice" id="start-error" role="alert" hidden></p>
+      <div class="dialog-foot">
+        <p id="start-summary"></p>
+        <button type="submit" class="primary" id="start-submit">Start run</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="markdown.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

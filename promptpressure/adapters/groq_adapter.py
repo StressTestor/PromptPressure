@@ -2,6 +2,7 @@ import os
 from dotenv import load_dotenv
 import httpx
 import asyncio
+from promptpressure.adapters.streaming import post_chat
 from promptpressure.rate_limit import AsyncRateLimiter
 
 # Auto-load environment variables from .env in repo root
@@ -44,6 +45,5 @@ async def generate_response(prompt, model_name="llama3-70b-8192", config=None, m
     
     timeout = config.get("timeout", 60.0) if config else 60.0
     async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(endpoint, headers=headers, json=data)
-        response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+        result = await post_chat(client, endpoint, headers=headers, data=data)
+        return result["choices"][0]["message"]["content"]

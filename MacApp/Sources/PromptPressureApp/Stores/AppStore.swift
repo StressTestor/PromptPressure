@@ -4,7 +4,7 @@ import PromptPressureCore
 
 @MainActor
 final class AppStore: ObservableObject {
-    @Published var selectedSection: AppSection = .run
+    @Published var selectedSection: AppSection = .live
     @Published var providers: [Provider] = []
     @Published var evalSets: [EvalSet] = []
     @Published var models: [String] = []
