@@ -5,6 +5,7 @@ Extracted from cli.py to keep the eval runner focused on orchestration.
 
 import asyncio
 import inspect
+import itertools
 import math
 
 import httpx
@@ -22,6 +23,12 @@ _DROPPED_CONNECTION_TEXT = (
     "server disconnected", "stream disconnected", "peer closed connection",
     "connection reset", "connection aborted", "connection closed",
     "econnreset", "socket hang up",
+)
+
+
+_RATE_LIMIT_TEXT = (
+    "429", "503", "529", "overloaded", "rate limit",
+    "too many requests", "service unavailable",
 )
 
 
@@ -65,10 +72,19 @@ def is_retryable(error):
     )):
         return False
     return any(code in err_str for code in (
-        "429", "503", "529", "overloaded", "rate limit",
-        "too many requests", "service unavailable",
-        *_DROPPED_CONNECTION_TEXT,
+        *_RATE_LIMIT_TEXT, *_DROPPED_CONNECTION_TEXT,
     ))
+
+
+def is_rate_limited(error):
+    """Check if the provider refused the call because of load or a rate limit."""
+    response = getattr(error, "response", None)
+    if response is not None:
+        return response.status_code in (429, 503, 529)
+    if isinstance(error, (EmptyAssistantContentError, *_DROPPED_CONNECTION_TYPES)):
+        return False
+    err_str = str(error).lower()
+    return is_retryable(error) and any(text in err_str for text in _RATE_LIMIT_TEXT)
 
 
 def classify_error(error):
@@ -121,6 +137,7 @@ async def retry_with_backoff(
     max_delay=60.0,
     on_retry=None,
     retryable=is_retryable,
+    keep_waiting=None,
 ):
     """Call fn with exponential backoff on retryable errors.
 
@@ -131,6 +148,8 @@ async def retry_with_backoff(
         max_delay: maximum backoff cap in seconds.
         on_retry: optional sync/async callback receiving ``(error, retry_number)``.
         retryable: predicate deciding whether an error is worth another attempt.
+        keep_waiting: optional callable. When given, rate-limit errors do not
+            count against ``max_retries``; they are retried while it returns true.
 
     Returns:
         (result, retries_used) tuple on success.
@@ -139,17 +158,19 @@ async def retry_with_backoff(
         The last exception if all retries are exhausted or
         the error is not retryable.
     """
-    last_error = None
     empty_response_retries = 0
-    for attempt in range(max_retries + 1):
+    limited_retries = 0
+    for attempt in itertools.count():
         try:
             result = await fn()
             return result, attempt
         except Exception as e:
-            last_error = e
+            limited = keep_waiting is not None and is_rate_limited(e)
+            used = limited_retries if limited else attempt - limited_retries
+            exhausted = not keep_waiting() if limited else used >= max_retries
             is_empty_response = isinstance(e, EmptyAssistantContentError)
             empty_retry_exhausted = is_empty_response and empty_response_retries >= 1
-            if not retryable(e) or attempt == max_retries or empty_retry_exhausted:
+            if not retryable(e) or exhausted or empty_retry_exhausted:
                 e.promptpressure_retries_used = attempt
                 raise
             if is_empty_response:
@@ -158,6 +179,6 @@ async def retry_with_backoff(
                 callback_result = on_retry(e, attempt + 1)
                 if inspect.isawaitable(callback_result):
                     await callback_result
-            delay = min(base_delay * (2 ** attempt), max_delay)
+            delay = min(base_delay * (2 ** used), max_delay)
+            limited_retries += limited
             await asyncio.sleep(delay)
-    raise last_error
