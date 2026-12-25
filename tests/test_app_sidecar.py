@@ -278,3 +278,12 @@ async def test_cancelled_background_run_publishes_cancelled(monkeypatch):
 
     completion = api.bus._runs["cancel-me"]["completion_event"]
     assert completion == {"event": "cancelled", "data": "Evaluation cancelled"}
+
+
+def test_mac_app_drains_sidecar_output_pipe():
+    # An unread pipe fills up and blocks the server's next log write, freezing the app.
+    repo_root = Path(__file__).resolve().parents[1]
+    source = (repo_root / "MacApp/Sources/PromptPressureCore/Services/SidecarProcess.swift").read_text(encoding="utf-8")
+    assert "pipe.fileHandleForReading.readabilityHandler = {" in source
+    assert "handle.availableData.isEmpty" in source
+    assert "handle.readabilityHandler = nil" in source

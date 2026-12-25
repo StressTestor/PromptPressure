@@ -83,6 +83,14 @@ public final class SidecarProcess: ObservableObject {
             throw SidecarError.launchFailed(error.localizedDescription)
         }
 
+        // Read and discard server output. If the pipe fills, the server's next log
+        // write blocks and every request hangs. Empty data means EOF: stop reading.
+        pipe.fileHandleForReading.readabilityHandler = { @Sendable handle in
+            if handle.availableData.isEmpty {
+                handle.readabilityHandler = nil
+            }
+        }
+
         self.process = process
         self.baseURL = url
         self.apiClient.baseURL = url
