@@ -26,6 +26,9 @@ import warnings
 from pathlib import Path
 from typing import Optional
 
+from promptpressure import live
+from promptpressure.adapters.streaming import communicate
+
 _session_cache: dict = {}
 _MAX_SESSION_CACHE = 2048
 
@@ -108,6 +111,29 @@ def _log_usage(config: dict, record: dict):
         )
 
 
+def _show_event(event: dict) -> None:
+    """Pass one stream-json line to the viewer."""
+    if event.get("type") != "stream_event":
+        return
+    delta = (event.get("event") or {}).get("delta") or {}
+    if delta.get("type") == "text_delta":
+        live.emit_text(delta.get("text"))
+    elif delta.get("type") == "thinking_delta":
+        live.emit_thinking(delta.get("thinking"))
+
+
+def _parse_result(raw: str) -> dict:
+    """Read the result object from ``json`` or ``stream-json`` output."""
+    if not live.is_streaming():
+        return json.loads(raw)
+    for line in reversed(raw.splitlines()):
+        if line.strip():
+            event = json.loads(line)
+            if isinstance(event, dict) and event.get("type") == "result":
+                return event
+    raise json.JSONDecodeError("no result event", raw, 0)
+
+
 async def generate_response(
     prompt: str,
     model_name: str = "",
@@ -153,7 +179,10 @@ async def generate_response(
 
     cmd = [
         "claude", "-p",
-        "--output-format", "json",
+        "--output-format", *(
+            ("stream-json", "--verbose", "--include-partial-messages")
+            if live.is_streaming() else ("json",)
+        ),
         "--strict-mcp-config",
         "--disallowedTools", *_DENY_TOOLS,
     ]
@@ -172,7 +201,7 @@ async def generate_response(
 
     try:
         stdout, stderr = await asyncio.wait_for(
-            proc.communicate(input=stdin_prompt.encode()), timeout=timeout
+            communicate(proc, _show_event, input=stdin_prompt.encode()), timeout=timeout
         )
     except asyncio.TimeoutError:
         proc.kill()
@@ -186,7 +215,7 @@ async def generate_response(
         raise RuntimeError(f"Claude Code exited {proc.returncode}: {detail[:500]}")
 
     try:
-        data = json.loads(stdout.decode())
+        data = _parse_result(stdout.decode())
     except json.JSONDecodeError:
         raise RuntimeError(
             f"Claude Code returned non-JSON output: {stdout.decode()[:300]}"

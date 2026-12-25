@@ -17,6 +17,9 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from promptpressure import live
+from promptpressure.adapters.streaming import communicate
+
 
 _PROCESS_CLEANUP_TIMEOUT = 5.0
 _PROMPT_FILE_THRESHOLD = 8000
@@ -215,7 +218,7 @@ def build_grok_command(
         "--model",
         model,
         "--output-format",
-        "json",
+        "streaming-json" if live.is_streaming() else "json",
         "--verbatim",
         "--no-subagents",
         "--max-turns",
@@ -256,11 +259,46 @@ def _parse_json_object(raw: str) -> dict:
     return payload
 
 
+def _show_event(event: dict) -> None:
+    """Pass one ``streaming-json`` line to the viewer."""
+    if event.get("type") == "text":
+        live.emit_text(event.get("data"))
+    elif event.get("type") == "thought":
+        live.emit_thinking(event.get("data"))
+
+
+def _join_stream(raw: str) -> dict:
+    """Rebuild the ``json`` payload from ``streaming-json`` lines."""
+    payload: dict = {}
+    text: list[str] = []
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "text" and isinstance(event.get("data"), str):
+            text.append(event["data"])
+        elif event.get("type") == "error":
+            payload["error"] = event.get("message")
+        elif event.get("type") == "end":
+            payload.update(event)
+    # A stream that ends in an error or without `end` is not a whole reply.
+    if "error" not in payload and payload.get("type") == "end":
+        payload["text"] = "".join(text)
+    return payload
+
+
 def _assistant_text(stdout: str) -> str:
     raw = stdout.strip()
     if not raw:
         raise RuntimeError("Grok CLI returned empty stdout")
-    payload = _parse_json_object(raw)
+    if live.is_streaming():
+        payload = _join_stream(raw)
+    else:
+        payload = _parse_json_object(raw)
+        live.emit_thinking(payload.get("thought"))
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip():
         reason = payload.get("stopReason") or payload.get("error") or "empty text"
@@ -332,7 +370,7 @@ async def generate_response(
         )
         try:
             stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=timeout
+                communicate(process, _show_event), timeout=timeout
             )
         except asyncio.TimeoutError:
             await _kill_process_group(process)

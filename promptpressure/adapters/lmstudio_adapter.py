@@ -2,6 +2,8 @@
 
 import httpx
 
+from promptpressure.adapters.streaming import post_chat
+
 
 async def generate_response(text, config, messages=None):
     """Send a prompt or complete conversation history to LM Studio."""
@@ -18,6 +20,5 @@ async def generate_response(text, config, messages=None):
         payload["seed"] = config["seed"]
 
     async with httpx.AsyncClient(timeout=config.get("timeout", 120.0)) as client:
-        response = await client.post(endpoint, json=payload)
-        response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+        result = await post_chat(client, endpoint, data=payload)
+        return result["choices"][0]["message"]["content"]

@@ -11,6 +11,7 @@ import os
 
 import httpx
 
+from promptpressure.adapters.streaming import post_chat
 from promptpressure.rate_limit import AsyncRateLimiter
 
 DEFAULT_ENDPOINT = "https://api.deepseek.com/v1/chat/completions"
@@ -51,9 +52,7 @@ async def generate_response(prompt, model_name=DEFAULT_MODEL, config=None, messa
     await AsyncRateLimiter.wait("deepseek", rate=5.0, burst=10.0)
 
     async with httpx.AsyncClient(timeout=120.0) as client:
-        response = await client.post(endpoint, headers=headers, json=data)
-        response.raise_for_status()
-        result = response.json()
+        result = await post_chat(client, endpoint, headers=headers, data=data)
         choices = result.get("choices") or []
         if not choices:
             raise ValueError(f"empty response: no choices returned (model={model})")

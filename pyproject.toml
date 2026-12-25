@@ -84,6 +84,7 @@ promptpressure = [
     "frontend/*.html",
     "frontend/*.js",
     "frontend/*.css",
+    "frontend/*.svg",
 ]
 
 [tool.pytest.ini_options]

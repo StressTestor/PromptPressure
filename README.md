@@ -445,6 +445,7 @@ options:
   --tier            run tier: smoke, quick, full, deep (default: quick)
   --smoke           shortcut for --tier smoke
   --quick           shortcut for --tier quick
+  --stream          show tokens in the live viewer as they arrive (changes the request)
   --no-batch        force real-time (batch is default for litellm + full/deep)
   --post-analyze    post-eval grading via groq or openrouter
   --schema          dump JSON Schema for configuration
@@ -488,19 +489,40 @@ pip install promptpressure-evals
 pp
 ```
 
-`pp` starts the API on `127.0.0.1` (first free port in 8000-8019) and opens a browser. pick a provider, model, and an eval set. hit Run. output streams into the status panel.
+`pp` starts the API on `127.0.0.1` (first free port in 8000-8019) and opens the live run viewer in a browser.
 
-v1 runs only the first selected eval set if you check more than one; multi-set support is on the v2 list.
+the viewer reads like a chat: the prompt, the model's thinking in a dropdown, then the reply. it lists three kinds of runs:
+
+- **live**: anything running now, whether it was started from the viewer or from a terminal with `promptpressure` or `pp run`
+- **recent**: the last 50 recorded runs, including ones that crashed or were stopped
+- **saved results**: result bundles already in `outputs/`, `outputs_*/`, and the app's output folder
+
+**new run** starts a saved config or a model you pick. configs that grade with a judge afterwards (`post_analyze`) have to start from a terminal, and show up in the viewer while they run. keys: `j`/`k` next and previous prompt, `t` thinking, `f` follow, `n` new run, `/` search.
+
+runs started from the viewer stream tokens by default. terminal runs show each reply when it finishes, unless you add `--stream`:
+
+```bash
+promptpressure --multi-config configs/config_mock.yaml --stream
+```
+
+streaming changes the request sent to the provider, so the run manifest records it, and `ppcompare` treats streamed and non-streamed runs as different setups.
+
+what shows up depends on the provider. thinking appears only if the provider returns it. codex returns whole messages, so its replies land in one piece.
+
+recordings are JSONL files in `~/Library/Application Support/PromptPressure/live` on macOS and `~/.promptpressure/live` elsewhere. they contain full prompts and replies. set `PROMPTPRESSURE_LIVE_DIR` to move them or `PROMPTPRESSURE_LIVE=0` to turn recording off.
 
 binds 127.0.0.1 only. for remote access, run `uvicorn promptpressure.api:app --host 0.0.0.0` with `PROMPTPRESSURE_API_SECRET` set.
 
 stop with Ctrl-C in the terminal that started `pp`. the server subprocess gets SIGTERM, then SIGKILL after 5s if it doesn't exit cleanly.
 
-known v1 limitation: if you reload the browser mid-run, the EventSource auto-reconnects to the same `run_id` and resumes - but only within 5 minutes after the run completes. after that, the run state has been cleaned up. check `/evaluations/{run_id}` for completed runs.
+reloading the page or restarting the server loses nothing that was recorded, but stopping the server also stops the runs it started.
 
 `pp --help` and `pp --version` work as expected.
 
 ## macOS native app
+
+the app opens on the same live run viewer. the sidebar button opens the rest of
+the workbench.
 
 the native workbench is a SwiftUI app for macOS 14+. it keeps the Python engine
 as a local FastAPI sidecar, but gives the run workflow a real Mac surface:

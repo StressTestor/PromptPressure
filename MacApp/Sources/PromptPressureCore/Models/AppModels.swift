@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 
 public enum AppSection: String, CaseIterable, Identifiable {
+    case live
     case run
     case drift
     case providers
@@ -20,6 +21,7 @@ public enum AppSection: String, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
+        case .live: "Live"
         case .run: "Run"
         case .drift: "Drift Studio"
         case .providers: "Providers"
@@ -38,6 +40,7 @@ public enum AppSection: String, CaseIterable, Identifiable {
 
     public var systemImage: String {
         switch self {
+        case .live: "bubble.left.and.text.bubble.right"
         case .run: "play.circle"
         case .drift: "waveform.path.ecg"
         case .providers: "key"

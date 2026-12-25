@@ -18,6 +18,9 @@ import shutil
 import tempfile
 from typing import Optional
 
+from promptpressure import live
+from promptpressure.adapters.streaming import communicate
+
 
 _MODEL_PREFIX = "opencode-go/"
 _MAX_SESSION_CACHE = 2048
@@ -121,6 +124,15 @@ def _parse_json_events(raw: str) -> tuple[str, Optional[str], bool]:
     return "".join(texts), session_id, saw_json
 
 
+def _show_event(event: dict) -> None:
+    """Pass one ``opencode run --format json`` line to the viewer."""
+    text = (event.get("part") or {}).get("text")
+    if event.get("type") == "text":
+        live.emit_text(text)
+    elif event.get("type") == "reasoning" and text:
+        live.emit_thinking(text + "\n\n")
+
+
 def _plain_text_fallback(raw: str) -> str:
     clean = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
     lines = [
@@ -143,7 +155,7 @@ async def _run_cli(command: list[str], timeout: int) -> bytes:
 
         try:
             stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=timeout
+                communicate(process, _show_event), timeout=timeout
             )
         except asyncio.TimeoutError:
             await _kill_process_group(process)
@@ -243,6 +255,8 @@ async def generate_response(
         "-m",
         model,
     ]
+    if live.is_streaming():
+        command.append("--thinking")
     if session_id:
         command.extend(["--session", session_id])
 

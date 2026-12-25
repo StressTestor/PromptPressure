@@ -7,7 +7,6 @@ import hmac
 import hashlib
 import shutil
 import time
-import sys
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,6 +22,8 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from promptpressure.config import Settings
 from promptpressure.cli import run_evaluation_suite
+from promptpressure.live import app_support_dir
+from promptpressure.live_api import create_router
 from promptpressure.launcher_translate import LauncherRequest, launcher_to_settings_dict
 from promptpressure.run_bus import RunBus, RunCancelled
 
@@ -422,18 +423,8 @@ def _merge_progress(job: Dict[str, Any], data: Any, increment: bool = False) -> 
     job["progress"] = progress
 
 
-def _default_app_support_dir() -> Path:
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "PromptPressure"
-    return Path.home() / ".promptpressure"
-
-
-def _app_support_dir() -> Path:
-    return Path(os.getenv("PROMPTPRESSURE_APP_SUPPORT_DIR") or _default_app_support_dir()).expanduser()
-
-
 def _app_paths(create: bool = True) -> Dict[str, Path]:
-    root = _app_support_dir()
+    root = app_support_dir()
     paths = {
         "root": root,
         "data": root / "data",
@@ -905,6 +896,7 @@ async def _execute_drift_run_job(job: Dict[str, Any], payload: Dict[str, Any]) -
     }
     if payload.get("temperature") is not None:
         cfg["temperature"] = payload["temperature"]
+    cfg.update(_evaluation_id=job["id"], _live_source="app", _live_stream=True)
     result = await runner.run_suite(
         suite.sequences,
         adapter_fn,
@@ -1251,6 +1243,8 @@ async def run_eval_background(run_id: str, config_dict: Dict[str, Any], completi
         await bus.publish(run_id, {"event": event_type, "data": data})
 
     try:
+        config_dict["_live_source"] = "app"
+        config_dict.setdefault("_live_stream", True)
         config_dict["_callback"] = log_callback
         config_dict["_is_cancelled"] = lambda: bus.is_cancelled(run_id)
         result = await run_evaluation_suite(
@@ -1292,6 +1286,43 @@ async def run_eval_background(run_id: str, config_dict: Dict[str, Any], completi
         await bus.mark_completed(run_id, {"event": "error", "data": msg})
     finally:
         bus.unregister_task(run_id)
+
+
+
+def _archive_roots() -> List[Path]:
+    return [Path("outputs"), *sorted(Path(".").glob("outputs_*")), _app_paths(create=False)["outputs"]]
+
+
+def _can_cancel(run_id: str) -> bool:
+    job = app_jobs.get(run_id)
+    return bool(job and job["status"] not in _TERMINAL_JOB_STATUSES and bus.has(run_id))
+
+
+def _start_config(config_dict: Dict[str, Any]) -> Dict[str, Any]:
+    job_id = str(uuid4())
+    config_dict["_evaluation_id"] = job_id
+    app_jobs.create("evaluation", config_dict, job_id=job_id)
+    app_jobs.merge_summary(job_id, {
+        "provider": config_dict["adapter"],
+        "model": config_dict["model"],
+        "eval_sets": [config_dict["dataset"]],
+    })
+    bus.start(job_id)
+    task = asyncio.create_task(run_eval_background(job_id, config_dict, "completed"))
+    _config_tasks.add(task)
+    task.add_done_callback(_config_tasks.discard)
+    return app_jobs.get(job_id)
+
+
+# asyncio holds only weak references to tasks, so keep each run alive here.
+_config_tasks: set[asyncio.Task] = set()
+
+app.include_router(create_router(
+    require_auth=require_auth,
+    archive_roots=_archive_roots,
+    can_cancel=_can_cancel,
+    start_config=_start_config,
+))
 
 from fastapi.staticfiles import StaticFiles
 
