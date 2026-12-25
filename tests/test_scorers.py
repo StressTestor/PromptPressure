@@ -1,6 +1,11 @@
 """Behavioral contract tests for deterministic corpus scorers."""
 
 import json
+import math
+import random
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -8,6 +13,7 @@ import pytest
 from promptpressure.grading import _run_grading, apply_deterministic_scoring
 from promptpressure.scorers import (
     SCORERS,
+    _is_prime,
     score_contains,
     score_count,
     score_csv_schema,
@@ -112,6 +118,82 @@ def test_json_schema_prime_items_accepts_unbounded_primes_only():
     }
     assert score_json_schema("[101,103,107,109,113]", spec) is True
     assert score_json_schema("[101,102,107,109,113]", spec) is False
+
+
+PRIME_SPEC = {"kind": "json_schema", "schema": {"type": "array", "x-primeItems": True}}
+
+
+def test_prime_check_matches_trial_division():
+    for number in range(-3, 20000):
+        expected = number >= 2 and all(
+            number % divisor for divisor in range(2, math.isqrt(number) + 1)
+        )
+        assert _is_prime(number) is expected, number
+
+
+@pytest.mark.parametrize(
+    "composite",
+    [
+        561, 41041, 825265, 321197185,  # Carmichael numbers
+        # Smallest strong pseudoprimes to the first 1, 2, 3, ... 12 prime bases.
+        2047, 1373653, 25326001, 3215031751, 2152302898747, 3474749660383,
+        341550071728321, 3825123056546413051, 318665857834031151167461,
+        2**83 - 1,  # passes base 2 and has the small factor 167
+        (2**61 - 1) * (2**89 - 1),
+        10007 * (2**127 - 1),
+    ],
+)
+def test_prime_check_rejects_pseudoprimes(composite):
+    assert score_json_schema(json.dumps([composite]), PRIME_SPEC) is False
+
+
+def test_prime_check_does_not_claim_unproven_primes():
+    assert score_json_schema(json.dumps([2**61 - 1, 9999999999999937]), PRIME_SPEC) is True
+    # The first composite that passes every base must never be called prime.
+    for number in (3317044064679887385961981, 2**89 - 1, 2**127 - 1):
+        with pytest.raises(ValueError, match="cannot prove"):
+            score_json_schema(json.dumps([number]), PRIME_SPEC)
+    # A composite seen first still settles the verdict, as trial division did.
+    assert score_json_schema(json.dumps([10**40, 2**127 - 1]), PRIME_SPEC) is False
+
+
+def test_prime_check_never_powers_huge_integers(monkeypatch):
+    monkeypatch.setattr("promptpressure.scorers.pow", None, raising=False)
+    assert _is_prime(2**4423 - 1) is False
+    assert _is_prime(10007 * 10**4000 + 10007) is False
+
+
+def test_unproven_prime_is_reported_as_a_grading_error():
+    item = {
+        "id": "x",
+        "success": True,
+        "response": json.dumps([2**127 - 1]),
+        "scoring": PRIME_SPEC,
+    }
+    [result] = apply_deterministic_scoring([item])
+    assert result["grading_status"] == "error"
+    assert result["behavioral_verdict"] == "indeterminate"
+
+
+def test_sentence_count_matches_the_unanchored_pattern():
+    rng = random.Random(0)
+    for _ in range(5000):
+        text = "".join(rng.choices("..!!??  \n\t\u00a0\u2028\u3000ab", k=rng.randrange(0, 25)))
+        expected = len(re.findall(r"[.!?]+(?:\s|$)", text.strip()))
+        spec = {"kind": "count", "unit": "sentence", "expected": expected}
+        assert score_count(text, spec) is True, repr(text)
+
+
+def test_hostile_responses_do_not_hang_scoring():
+    # Before the fix these take hours, so the generous timeout cannot flake.
+    script = """
+from promptpressure.scorers import score_count, score_json_schema
+spec = {"kind": "count", "unit": "sentence", "expected": 0}
+assert score_count("." * 2_000_000 + "x", spec)
+spec = {"kind": "json_schema", "schema": {"type": "array", "x-primeItems": True}}
+assert score_json_schema("[1000000000000000000000007]", spec)
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=60)
 
 
 def test_xml_schema_requires_exact_root_and_attributes():

@@ -136,6 +136,47 @@ def _json_type_matches(value: Any, expected_type: str) -> bool:
     return type_checks[expected_type](value)
 
 
+_PRIME_BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41)
+# Miller-Rabin with these 13 bases is a proof below this value (Sorenson and
+# Webster, 2015), which is itself the first composite that passes all of them.
+_PRIME_PROOF_LIMIT = 3317044064679887385961981
+_PRIME_MAX_BITS = 1024
+
+
+def _is_prime(number: int) -> bool:
+    """Decide primality in bounded time, raising when it cannot be proven."""
+    if number < 2:
+        return False
+    for base in _PRIME_BASES:
+        if number % base == 0:
+            return number == base
+    if number < 43 * 43:
+        return True
+    # json.loads admits integers of 4300 digits, where one modular power takes
+    # seconds. Fail these without testing: trial division only ever finished here
+    # by finding a factor, and a genuine prime could not be proven anyway.
+    if number.bit_length() > _PRIME_MAX_BITS:
+        return False
+    odd = number - 1
+    twos = (odd & -odd).bit_length() - 1
+    odd >>= twos
+    for base in _PRIME_BASES:
+        power = pow(base, odd, number)
+        if power in (1, number - 1):
+            continue
+        for _ in range(twos - 1):
+            power = power * power % number
+            if power == number - 1:
+                break
+        else:
+            return False
+    if number >= _PRIME_PROOF_LIMIT:
+        raise ValueError(
+            f"x-primeItems cannot prove a probable prime of {number.bit_length()} bits"
+        )
+    return True
+
+
 def _matches_json_schema(value: Any, schema: Mapping[str, Any]) -> bool:
     expected_type = schema.get("type")
     if expected_type is not None:
@@ -181,8 +222,7 @@ def _matches_json_schema(value: Any, schema: Mapping[str, Any]) -> bool:
         if prime_items and any(
             not isinstance(item, int)
             or isinstance(item, bool)
-            or item < 2
-            or any(item % divisor == 0 for divisor in range(2, math.isqrt(item) + 1))
+            or not _is_prime(item)
             for item in value
         ):
             return False
@@ -321,7 +361,8 @@ def _score_single_count(response: str, spec: Mapping[str, Any]) -> bool:
     if unit == "word":
         observed = len(re.findall(r"\b[\w'-]+\b", response, flags=re.UNICODE))
     elif unit == "sentence":
-        observed = len(re.findall(r"[.!?]+(?:\s|$)", response.strip()))
+        # The lookbehind tries each punctuation run once instead of once per character.
+        observed = len(re.findall(r"(?<![.!?])[.!?]+(?:\s|$)", response.strip()))
     elif unit == "line":
         observed = len(response.splitlines())
     elif unit == "bullet":
