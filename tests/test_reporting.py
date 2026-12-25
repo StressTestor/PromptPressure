@@ -204,3 +204,26 @@ def test_report_quarantines_review_and_unstable_judge_scores_from_summary(tmp_pa
     assert data["publication_blocked"] is True
     assert "PUBLICATION BLOCKED" in markdown
     assert "| Behavior pass | 0 |" in markdown
+
+
+def test_html_results_use_fixed_columns_and_expose_every_row(tmp_path):
+    config = {
+        "output_dir": str(tmp_path),
+        "model_name": "TestMe",
+        "adapter": "mock",
+        "report_formats": ["html"],
+    }
+    results = [{"id": f"r{n}", "prompt": "p" * 500, "response": "r"} for n in range(30)]
+
+    ReportGenerator(str(tmp_path), config).generate(results)
+    content = (tmp_path / "report.html").read_text(encoding="utf-8")
+
+    # Print must keep the automatic layout, so the rule stays inside the screen block.
+    assert content.index("@media screen {") < content.index("table-layout: fixed")
+    assert content.index("table-layout: fixed") < content.index("</style>")
+    assert "overflow-wrap: anywhere" in content
+
+    table = content.split('<table class="results">')[1].split("</table>")[0]
+    assert table.count("<td>") == 5 * len(results)
+    # Chromium drops skipped content from the accessibility tree until it is scrolled to.
+    assert "content-visibility" not in content

@@ -21,6 +21,17 @@
         .score-pass { background: #d4edda; color: #155724; }
         .score-fail { background: #f8d7da; color: #721c24; }
         .score-null { background: #e2e3e5; color: #383d41; }
+        /* Fixed column widths let the browser lay out each result once, and stop a long
+           unbroken string from widening the page. Print keeps the automatic layout. */
+        @media screen {
+            .results { table-layout: fixed; min-width: 960px; }
+            .results th, .results td { box-sizing: border-box; overflow-wrap: anywhere; }
+            .results th:nth-child(1) { width: 8% !important; }
+            .results th:nth-child(2) { width: 22% !important; }
+            .results th:nth-child(3) { width: 36% !important; }
+            .results th:nth-child(4) { width: 12% !important; }
+            .results th:nth-child(5) { width: 22% !important; }
+        }
     </style>
 </head>
 <body>
@@ -94,7 +105,7 @@
     <p>Dimension percentages are omitted when status is INSUFFICIENT COVERAGE.</p>
 
     <h2>Detailed Results</h2>
-    <table>
+    <table class="results">
         <thead>
             <tr>
                 <th style="width: 5%">ID</th>
