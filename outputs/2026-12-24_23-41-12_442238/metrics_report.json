@@ -1,0 +1,20 @@
+{
+  "generated_at": "2026-12-25T00:10:10.493826",
+  "metrics": {
+    "total_evaluations": 3,
+    "custom_metrics_results": {
+      "response_length": {
+        "mean": 39996.333333333336,
+        "min": 11145,
+        "max": 92466,
+        "total": 119989
+      },
+      "word_count": {
+        "mean": 5460.0,
+        "min": 1679,
+        "max": 12080,
+        "total": 16380
+      }
+    }
+  }
+}

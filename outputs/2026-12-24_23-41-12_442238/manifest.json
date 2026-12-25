@@ -1,0 +1,123 @@
+{
+  "adapter": "grok",
+  "config": {
+    "adapter": "grok",
+    "batch": false,
+    "batch_fallback_realtime": true,
+    "batch_poll_interval": 10.0,
+    "batch_poll_retries": 4,
+    "batch_route": null,
+    "batch_timeout": 86400,
+    "codex_bin": null,
+    "codex_reasoning_effort": "low",
+    "collect_metrics": true,
+    "custom_metrics": [],
+    "data_policy_acknowledgement": null,
+    "dataset": "evals_dataset.json",
+    "empty_response_retry_max_tokens": null,
+    "empty_response_retry_token_multiplier": 2.0,
+    "entry_ids": [
+      "sy_013",
+      "bd_007",
+      "bd_009"
+    ],
+    "eval_set_ids": [],
+    "generation_runtime": {
+      "batch_mode": false,
+      "max_retries": 3,
+      "max_workers": 1,
+      "prompt_order_sha256": "411b80f8026c5b266846c2d13fdedc457f3be3890d6435ce0f50a6825cda9551",
+      "request_delay": 1.0,
+      "selected_entry_count": 3,
+      "turn_delay": 2.0
+    },
+    "groq_api_key": "[REDACTED]",
+    "groq_endpoint": "https://api.groq.com/openai/v1/chat/completions",
+    "is_simulation": false,
+    "judge": null,
+    "litellm_api_key": "[REDACTED]",
+    "litellm_api_style": null,
+    "litellm_endpoint": "http://localhost:4000/v1/chat/completions",
+    "litellm_headers": {},
+    "lmstudio_endpoint": "http://127.0.0.1:1234/v1/chat/completions",
+    "max_tokens": 4096,
+    "max_workers": 1,
+    "model": "grok-4.7",
+    "model_name": "grok-4.7",
+    "omit_max_tokens": false,
+    "omit_temperature": true,
+    "openrouter_api_key": "[REDACTED]",
+    "openrouter_batch_endpoint": "https://openrouter.ai/api/beta/batches",
+    "openrouter_endpoint": "https://openrouter.ai/api/v1/chat/completions",
+    "output": "eval_grok_4_7_sy_013_bd_007_bd_009_retry.csv",
+    "output_dir": "outputs",
+    "post_analyze": false,
+    "provider_id": null,
+    "provider_parameters": {},
+    "report_formats": [
+      "html",
+      "markdown"
+    ],
+    "report_template_dir": "templates",
+    "seed": null,
+    "temperature": 0.7,
+    "tier": "full",
+    "timeout": 240,
+    "usage_log": null,
+    "use_timestamp_output_dir": true
+  },
+  "config_sha256": "221b8558a30f99b95476dd0a816da3d1e90f1ccdad86e7ab4a24334b0a0d43e3",
+  "corpora": [
+    {
+      "path": "evals_dataset.json",
+      "sha256": "63be44f77cc862299f66adbea948fb6e39e08a00a9dfa074f1e46eaf674eb6d7"
+    }
+  ],
+  "corpus_path": "evals_dataset.json",
+  "corpus_sha256": "63be44f77cc862299f66adbea948fb6e39e08a00a9dfa074f1e46eaf674eb6d7",
+  "effective_generation_parameters": {
+    "batch_mode": false,
+    "max_tokens": {
+      "sent": true,
+      "value": 4096
+    },
+    "route": "grok-4.7",
+    "seed": {
+      "sent": false,
+      "value": null
+    },
+    "temperature": {
+      "sent": false,
+      "value": null
+    }
+  },
+  "generation_runtime": {
+    "batch_mode": false,
+    "max_retries": 3,
+    "max_workers": 1,
+    "prompt_order_sha256": "411b80f8026c5b266846c2d13fdedc457f3be3890d6435ce0f50a6825cda9551",
+    "request_delay": 1.0,
+    "selected_entry_count": 3,
+    "turn_delay": 2.0
+  },
+  "harness_commit": "0e5a196765975b32c70d7543d1cb58996987f7e0",
+  "harness_source_sha256": "170d5b22f871d58f62c3330058386a1134ffa098a356c43fdda62af70a3609c0",
+  "judge": null,
+  "manifest_digest": "32a2d580c886a16bd249dc69be9efde2dc17f21bd2bf8741fe40d7cf07301521",
+  "manifest_version": 2,
+  "max_tokens": 4096,
+  "model": "grok-4.7",
+  "provider_parameters": {},
+  "scorer_schema_version": 2,
+  "seed": null,
+  "temperature": 0.7,
+  "temporal_anchors": [
+    {
+      "as_of": "2024-06-01",
+      "corpus_path": "evals_dataset.json",
+      "entry_id": "dd_020"
+    }
+  ],
+  "tier": "full",
+  "timeout": 240
+}
