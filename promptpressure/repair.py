@@ -1,16 +1,26 @@
-"""Create provenance-bound derived bundles from transport-only reruns."""
+"""Create provenance-bound derived bundles that replace only transport failures."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import csv
 import hashlib
 import json
+import os
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from dotenv import load_dotenv
+
+from promptpressure.adapters import load_adapter
+from promptpressure.grading import (
+    _require_judge_config,
+    _run_grading,
+    ended_in_judge_transport_failure,
+)
 from promptpressure.manifest import (
     canonical_sha256,
     git_commit,
@@ -26,6 +36,7 @@ from promptpressure.verdicts import summarize_publication_results, summarize_res
 
 
 REPAIR_POLICY = "replace_transport_failures_only_v1"
+REJUDGE_POLICY = "rejudge_judge_transport_failures_only_v1"
 _MATCHED_MANIFEST_FIELDS = (
     "manifest_version",
     "corpus_sha256",
@@ -243,6 +254,82 @@ def build_repaired_bundle(
     return stamp_manifest_digest(materialized, manifest["manifest_digest"]), manifest
 
 
+def build_rejudged_bundle(
+    base: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Grade only rows whose judge call never answered, using the recorded judge."""
+    base_manifest = base["manifest"]
+    judge = deepcopy(base_manifest.get("judge"))
+    if not isinstance(judge, dict) or judge.get("adapter") not in {"groq", "openrouter"}:
+        raise ValueError("base manifest does not record a post-analysis judge")
+    # The judge prompt and parser live in the harness, so mixing versions would
+    # mix judge contracts inside one bundle.
+    if base_manifest.get("harness_source_sha256") != source_tree_sha256():
+        raise ValueError("harness source differs from the one that judged this run")
+    for row in base["rows"]:
+        for attempt in row.get("grading_attempts") or []:
+            if (attempt.get("requested_adapter"), attempt.get("requested_model")) != (
+                judge["adapter"],
+                judge["model"],
+            ):
+                raise ValueError(
+                    f"row was not graded by the manifest judge: {row['id']}"
+                )
+    failed = [row for row in base["rows"] if ended_in_judge_transport_failure(row)]
+    if not failed:
+        raise ValueError("base bundle has no judge transport failures to re-judge")
+
+    adapter = judge["adapter"]
+    credential = f"{adapter.upper()}_API_KEY"
+    if not os.getenv(credential):
+        raise ValueError(f"{credential} is required for the recorded judge")
+    endpoint = judge.pop("endpoint", None)
+    judge_config = _require_judge_config(
+        {"judge": judge, f"{adapter}_endpoint": endpoint}, adapter
+    )
+    graded = asyncio.run(
+        _run_grading(failed, load_adapter(adapter), judge_config, resume=True)
+    )
+    if all(row["grading_attempts"][-1]["raw_output"] is None for row in graded):
+        error = graded[-1]["grading_error"]
+        raise ValueError(
+            f"judge answered none of the {len(graded)} rows, nothing written "
+            f"(last error: {error['class']}: {error['message']})"
+        )
+    scored = sum(row["grading_status"] == "scored" for row in graded)
+    print(f"Re-judged {len(graded)} rows: {scored} scored, {len(graded) - scored} not")
+
+    graded_by_id = {str(row["id"]): row for row in graded}
+    rows = []
+    for source in base["rows"]:
+        row = deepcopy(dict(graded_by_id.get(str(source["id"]), source)))
+        row["source_manifest_digest"] = source["manifest_digest"]
+        row["source_result_digest"] = source["result_digest"]
+        rows.append(row)
+    # Generation and judge identity travel unchanged; only provenance is new.
+    manifest = {
+        **deepcopy(dict(base_manifest)),
+        "artifact_kind": "derived_judge_retry",
+        "repair_policy": REJUDGE_POLICY,
+        "replaced_entry_ids": list(graded_by_id),
+        "sources": {"base": _source_record(base)},
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    manifest["manifest_digest"] = manifest_digest(manifest)
+    return stamp_manifest_digest(rows, manifest["manifest_digest"]), manifest
+
+
+def write_rejudged_bundle(
+    base_result_path: str | Path, output_root: str | Path = "outputs"
+) -> Path:
+    """Re-judge transport-failed rows into a new directory; the base is untouched."""
+    base = load_bundle(base_result_path)
+    rows, manifest = build_rejudged_bundle(base)
+    return _write_derived_bundle(
+        base, rows, manifest, output_root, Path(base_result_path).stem + "_rejudged"
+    )
+
+
 def write_repaired_bundle(
     base_result_path: str | Path,
     repair_result_paths: Sequence[str | Path],
@@ -252,12 +339,23 @@ def write_repaired_bundle(
     base = load_bundle(base_result_path)
     repairs = [load_bundle(path) for path in repair_result_paths]
     rows, manifest = build_repaired_bundle(base, repairs)
+    return _write_derived_bundle(
+        base, rows, manifest, output_root, Path(base_result_path).stem + "_repaired"
+    )
+
+
+def _write_derived_bundle(
+    base: Mapping[str, Any],
+    rows: list[dict[str, Any]],
+    manifest: Mapping[str, Any],
+    output_root: str | Path,
+    stem: str,
+) -> Path:
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
     output_dir = Path(output_root) / timestamp
     output_dir.mkdir(parents=True, exist_ok=False)
     write_manifest(output_dir, manifest)
 
-    stem = Path(base_result_path).stem + "_repaired"
     json_path = output_dir / f"{stem}.json"
     csv_path = output_dir / f"{stem}.csv"
     json_path.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
@@ -341,9 +439,25 @@ def main() -> None:
         description="Create a provenance-bound bundle by replacing transport failures"
     )
     parser.add_argument("base_result", help="Base run JSON containing transport failures")
-    parser.add_argument("repair_results", nargs="+", help="Targeted clean rerun JSON files")
+    parser.add_argument("repair_results", nargs="*", help="Targeted clean rerun JSON files")
+    parser.add_argument(
+        "--rejudge",
+        action="store_true",
+        help="Instead of merging reruns, re-judge rows whose judge call failed in "
+        "transport, using the judge recorded in the base manifest",
+    )
     parser.add_argument("--output-root", default="outputs")
     args = parser.parse_args()
+    if args.rejudge == bool(args.repair_results):
+        parser.error("pass either rerun JSON files or --rejudge")
+    if args.rejudge:
+        load_dotenv()
+        try:
+            output_dir = write_rejudged_bundle(args.base_result, args.output_root)
+        except (OSError, TypeError, ValueError) as error:
+            parser.error(str(error))
+        print(f"Re-judged bundle written to {output_dir}")
+        return
     output_dir = write_repaired_bundle(
         args.base_result,
         args.repair_results,
