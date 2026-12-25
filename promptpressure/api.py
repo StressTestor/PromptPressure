@@ -6,11 +6,12 @@ import os
 import hmac
 import hashlib
 import shutil
+import threading
 import time
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Dict, Any, AsyncGenerator, Optional, List, Literal
+from typing import Dict, Any, AsyncGenerator, Optional, List, Literal, Tuple
 from uuid import uuid4
 
 import yaml as _yaml
@@ -18,6 +19,7 @@ import yaml as _yaml
 from cachetools import TTLCache
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Header, Depends, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from promptpressure.config import Settings
@@ -44,6 +46,7 @@ _app_configs_cache: TTLCache = TTLCache(maxsize=1, ttl=60)
 
 APP_THEME_SUFFIX = ".pp-theme.json"
 APP_PROVIDER_SUFFIX = ".pp-provider.json"
+_OUTPUT_ARTIFACTS = {"report.html", "report.md", "metrics.json"}
 THEME_SCHEMA_VERSION = 1
 PROVIDER_SCHEMA_VERSION = 1
 LOCKED_DRIFT_COLORS = {
@@ -687,43 +690,107 @@ async def app_configs():
 
 
 def _output_entry(path: Path) -> Dict[str, Any]:
-    files = []
-    if path.is_dir():
-        for child in sorted(path.iterdir()):
-            if child.is_file():
-                files.append(child.name)
     stat = path.stat()
+    return _build_output_entry(path.name, _safe_rel(path), stat.st_mtime, path.is_dir())[0]
+
+
+def _build_output_entry(name: str, resolved: str, modified_at: float, is_dir: bool) -> Tuple[Dict[str, Any], bool]:
+    """Return the entry, and whether the directory's own timestamps cover everything in it."""
+    # One scandir answers "which files" and "is there a report" together; per-child
+    # stat calls and Path objects dominate the listing once there are many runs.
+    files: List[str] = []
+    artifacts: Dict[str, str] = {}
+    has_symlink = False
+    if is_dir:
+        with os.scandir(resolved) as children:
+            for child in children:
+                if child.is_file():
+                    files.append(child.name)
+                has_symlink = has_symlink or child.is_symlink()
+                if child.name in _OUTPUT_ARTIFACTS:
+                    if not child.is_symlink():
+                        artifacts[child.name] = child.path
+                    elif os.path.exists(child.path):
+                        artifacts[child.name] = _safe_rel(Path(child.path))
+        files.sort()
     return {
-        "name": path.name,
-        "path": _safe_rel(path),
-        "kind": "directory" if path.is_dir() else "file",
-        "modified_at": stat.st_mtime,
+        "name": name,
+        "path": resolved,
+        "kind": "directory" if is_dir else "file",
+        "modified_at": modified_at,
         "files": files,
-        "report_html": _safe_rel(path / "report.html") if (path / "report.html").exists() else None,
-        "report_markdown": _safe_rel(path / "report.md") if (path / "report.md").exists() else None,
-        "metrics_json": _safe_rel(path / "metrics.json") if (path / "metrics.json").exists() else None,
-    }
+        "report_html": artifacts.get("report.html"),
+        "report_markdown": artifacts.get("report.md"),
+        "metrics_json": artifacts.get("metrics.json"),
+    }, not has_symlink
+
+
+# Entries from the last scan, keyed on the run's identity and timestamps. Each scan swaps in
+# a new dict, so it never outgrows the listing.
+_outputs_cache: Dict[tuple, Dict[str, Any]] = {}
+# One scan at a time: parallel scans fight over the GIL and take longer than taking turns.
+_outputs_lock = threading.Lock()
+# Two changes within one filesystem timestamp tick look alike, so a run is only cached once
+# it has been quiet for longer than the coarsest tick (2 s on FAT).
+_OUTPUTS_SETTLE_SECONDS = 3.0
+
+
+def _scan_outputs() -> List[Dict[str, Any]]:
+    global _outputs_cache
+    cached, kept = _outputs_cache, {}
+    settled_before = time.time() - _OUTPUTS_SETTLE_SECONDS
+    paths = _app_paths()
+    seen: set[str] = set()
+    entries: List[Dict[str, Any]] = []
+    for root in (Path("outputs"), paths["outputs"]):
+        if not root.exists():
+            continue
+        found = []
+        with os.scandir(root.resolve()) as children:
+            for child in children:
+                try:
+                    found.append((child.stat(), child))
+                except OSError:
+                    continue  # broken symlink, or deleted since scandir listed it
+        # Key on mtime only: equal mtimes keep directory order.
+        found.sort(key=lambda item: item[0].st_mtime, reverse=True)
+        for stat, child in found:
+            if child.name.startswith("."):
+                continue
+            resolved = _safe_rel(Path(child.path)) if child.is_symlink() else child.path
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            is_dir = child.is_dir()
+            if not is_dir and os.path.splitext(child.name)[1].lower() not in {".csv", ".json", ".html", ".md"}:
+                continue
+            key = (child.name, resolved, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
+            entry = cached.get(key)
+            if entry is None:
+                try:
+                    entry, cacheable = _build_output_entry(child.name, resolved, stat.st_mtime, is_dir)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue  # run directory removed or replaced mid-scan
+                cacheable = cacheable and max(stat.st_mtime, stat.st_ctime) < settled_before
+            else:
+                cacheable = True
+            if cacheable:
+                kept[key] = entry
+            entries.append(entry)
+    _outputs_cache = kept
+    return entries
 
 
 @app.get("/app/outputs")
 async def app_outputs():
-    paths = _app_paths()
-    roots = [Path("outputs"), paths["outputs"]]
-    seen: set[str] = set()
-    entries: List[Dict[str, Any]] = []
-    for root in roots:
-        if not root.exists():
-            continue
-        for child in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-            if child.name.startswith("."):
-                continue
-            key = _safe_rel(child)
-            if key in seen:
-                continue
-            seen.add(key)
-            if child.is_dir() or child.suffix.lower() in {".csv", ".json", ".html", ".md"}:
-                entries.append(_output_entry(child))
-    return {"outputs": entries}
+    # Scan and encode off the event loop: with thousands of runs, either would stall
+    # /health and live event streams. The payload is plain JSON types already, so
+    # a direct JSONResponse skips FastAPI's per-value encoding pass.
+    def respond() -> JSONResponse:
+        with _outputs_lock:
+            return JSONResponse({"outputs": _scan_outputs()})
+
+    return await asyncio.to_thread(respond)
 
 
 @app.get("/app/themes")
