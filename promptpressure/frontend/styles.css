@@ -132,7 +132,9 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
 .no-outline .jump { left: 50%; }
 
 /* Conversation */
-.conversation { padding: 28px 0 32px; }
+/* Containment keeps a streaming reply from laying out every conversation above it.
+   content-visibility would go further, but it hides unseen prompts from screen readers. */
+.conversation { padding: 28px 0 32px; contain: content; overflow-clip-margin: 6px; }
 .conversation + .conversation { border-top: 1px solid var(--line); }
 .conversation > header { display: flex; align-items: center; gap: 10px; min-height: 28px; }
 .conversation h2 { font: 600 13px var(--mono); }
