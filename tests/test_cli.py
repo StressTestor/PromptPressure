@@ -409,6 +409,128 @@ async def test_targeted_entry_ids_fail_closed_when_missing(monkeypatch, tmp_path
         )
 
 
+@pytest.mark.parametrize("adapter", [
+    "ollama", "lmstudio", "groq", "openrouter", "claude-code", "opencode-go",
+    "codex", "grok", "deepseek-r1", "deepseek-native", "litellm",
+])
+def test_only_mock_skips_default_delays(adapter):
+    assert cli.default_delays("mock") == cli.default_delays("Mock") == (0.0, 0.0)
+    assert cli.default_delays(adapter) == (1.0, 2.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adapter", "dynamic", "kwargs", "expected"),
+    [
+        ("mock", None, {}, (0.0, 0.0)),
+        ("mock", None, {"request_delay": 1.0, "turn_delay": 2.0}, (1.0, 2.0)),
+        ("mock", None, {"turn_delay": 2.0}, (0.0, 2.0)),
+        ("openrouter", None, {}, (1.0, 2.0)),
+        ("openrouter", None, {"request_delay": 0, "turn_delay": 0}, (0, 0)),
+        # A database row can swap the adapter behind a name.
+        ("mock", {"base_type": "openrouter"}, {}, (1.0, 2.0)),
+        ("my-mock", {"base_type": "mock"}, {}, (0.0, 0.0)),
+    ],
+)
+async def test_run_sleeps_and_records_resolved_delays(
+    monkeypatch, tmp_path, adapter, dynamic, kwargs, expected
+):
+    dataset = tmp_path / "evals_delays.json"
+    dataset.write_text(
+        json.dumps([
+            {"id": "single", "tier": "smoke", "prompt": "hello"},
+            {"id": "multi", "tier": "smoke", "prompt": [
+                {"role": "user", "content": "first"},
+                {"role": "user", "content": "second"},
+            ]},
+        ]),
+        encoding="utf-8",
+    )
+    output_dir = tmp_path / "output"
+    session = _FakeSession()
+    if dynamic is not None:
+        from promptpressure.database import AdapterConfig
+
+        row = AdapterConfig(id=adapter, model_name="m", **dynamic)
+        plain_get = session.get
+
+        async def get(model, key):
+            return row if model is AdapterConfig else await plain_get(model, key)
+
+        session.get = get
+    slept = []
+
+    async def fake_get_db_session(engine):
+        yield session
+
+    async def fake_adapter(prompt, config, messages=None):
+        return "answer"
+
+    async def record_sleep(delay):
+        slept.append(delay)
+
+    monkeypatch.setattr(cli, "load_adapter", lambda name: fake_adapter)
+    monkeypatch.setattr(cli, "init_db", lambda: _async_value(_FakeEngine()))
+    monkeypatch.setattr(cli, "get_db_session", fake_get_db_session)
+    monkeypatch.setattr("promptpressure.plugins.PluginManager.load_plugins", lambda self: None)
+    monkeypatch.setattr(cli.asyncio, "sleep", record_sleep)
+
+    await cli.run_evaluation_suite(
+        {
+            "adapter": adapter,
+            "model": "m",
+            "model_name": "m",
+            "dataset": str(dataset),
+            "output": "results.csv",
+            "output_dir": str(output_dir),
+            "use_timestamp_output_dir": False,
+            "tier": "smoke",
+            "max_workers": 1,
+            "collect_metrics": False,
+        },
+        adapter,
+        **kwargs,
+    )
+
+    assert slept == [delay for delay in expected if delay > 0]
+    manifest = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
+    runtime = manifest["generation_runtime"]
+    assert (runtime["request_delay"], runtime["turn_delay"]) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ([], (None, None)),
+        (["--request-delay", "1.0", "--turn-delay", "2.0"], (1.0, 2.0)),
+        (["--turn-delay", "0"], (None, 0.0)),
+    ],
+)
+async def test_cli_forwards_only_explicit_delays(monkeypatch, tmp_path, flags, expected):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "adapter: mock\nmodel_name: m\ndataset: d.json\noutput: o.csv\n",
+        encoding="utf-8",
+    )
+    seen = []
+
+    async def fake_suite(config, adapter, **kwargs):
+        seen.append((kwargs["request_delay"], kwargs["turn_delay"]))
+        return [], str(tmp_path), None
+
+    monkeypatch.setattr(cli, "run_evaluation_suite", fake_suite)
+    monkeypatch.setattr(cli, "start_metrics_server", lambda: None)
+    monkeypatch.setattr(cli, "stop_metrics_server", lambda: None)
+    monkeypatch.setattr(
+        "sys.argv", ["promptpressure", "--multi-config", str(config), *flags]
+    )
+
+    await cli.main_async()
+
+    assert seen == [expected]
+
+
 async def _async_value(value):
     return value
 

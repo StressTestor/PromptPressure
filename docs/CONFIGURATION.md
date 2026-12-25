@@ -24,6 +24,9 @@ configs are YAML files in `configs/`. pass one or more to the CLI with `--multi-
 | `max_workers` | int | no | concurrent eval threads, 1-10 (default: 1) |
 | `timeout` | int | no | per-prompt timeout in seconds (default: 120) |
 
+request pacing is set on the command line with `--request-delay` (default: 1.0) and
+`--turn-delay` (default: 2.0). both default to 0 for `mock`.
+
 ## metrics and reporting
 
 | setting | type | required | what it does |

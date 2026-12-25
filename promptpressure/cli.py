@@ -294,7 +294,17 @@ def log_error(output_dir, error_msg):
     with open(log_path, "a", encoding="utf-8") as log_file:
         log_file.write(f"[{timestamp}] {error_msg}\n")
 
-async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_delay=1.0, turn_delay=2.0, max_retries=3):
+def default_delays(adapter_name):
+    """Return default (request_delay, turn_delay) for a resolved adapter.
+
+    The delays protect providers from rate limits, and mock has no provider.
+    Local model servers keep them because ppcompare only accepts runs whose
+    delays match, and a local run is often compared with a hosted one.
+    """
+    return (0.0, 0.0) if adapter_name.lower() == "mock" else (1.0, 2.0)
+
+
+async def run_evaluation_suite(config, adapter_name, batch_mode=False, request_delay=None, turn_delay=None, max_retries=3):
     """Run the evaluation suite, recording it for the live viewer.
 
     Takes the arguments of ``_run_evaluation_suite``.
@@ -324,7 +334,9 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
         adapter_name: Name of the adapter to use.
         batch_mode: If True, route eligible entries through batch APIs.
         request_delay: Seconds between requests to avoid rate limits.
+            None picks the default for the resolved adapter.
         turn_delay: Seconds between turns in multi-turn sequences.
+            None picks the default for the resolved adapter.
         max_retries: Max retries on retryable errors (429, 503, dropped connections).
     """
     # Give every invocation a stable scope for adapter state such as resumable
@@ -463,6 +475,11 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
             adapter_fn = load_adapter(adapter_name)
 
     adapter_name = resolved_adapter_name
+    default_request_delay, default_turn_delay = default_delays(adapter_name)
+    if request_delay is None:
+        request_delay = default_request_delay
+    if turn_delay is None:
+        turn_delay = default_turn_delay
     model_name = (
         resolved_model_name
         or config.get("model")
@@ -1512,10 +1529,12 @@ async def main_async():
     parser.add_argument("--stream", action="store_true",
                         help="Request token streaming so the live viewer shows replies as they are "
                              "written. Recorded in the run manifest (default: off).")
-    parser.add_argument("--request-delay", type=float, default=1.0,
-                        help="Seconds between requests to avoid rate limits (default: 1.0)")
-    parser.add_argument("--turn-delay", type=float, default=2.0,
-                        help="Seconds between turns in multi-turn sequences (default: 2.0)")
+    parser.add_argument("--request-delay", type=float, default=None,
+                        help="Seconds between requests to avoid rate limits "
+                             "(default: 1.0, or 0 for mock)")
+    parser.add_argument("--turn-delay", type=float, default=None,
+                        help="Seconds between turns in multi-turn sequences "
+                             "(default: 2.0, or 0 for mock)")
     parser.add_argument("--max-retries", type=int, default=3,
                         help="Max retries on rate limit (429/503) errors and dropped connections, with exponential backoff (default: 3)")
     parser.add_argument(
