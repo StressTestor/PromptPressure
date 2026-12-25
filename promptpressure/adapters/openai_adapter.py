@@ -37,7 +37,7 @@ async def generate_response(prompt, model_name="gpt-4-1106-preview", config=None
     endpoint = config.get("openai_endpoint", "https://api.openai.com/v1/chat/completions") if config else "https://api.openai.com/v1/chat/completions"
     
     # Rate limiting
-    await AsyncRateLimiter.wait("openai", rate=5.0, burst=10.0)
+    await AsyncRateLimiter.wait("openai", rate=10.0, burst=10.0)
     
     async with httpx.AsyncClient(timeout=60.0) as client:
         result = await post_chat(client, endpoint, headers=headers, data=data)

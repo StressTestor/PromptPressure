@@ -386,6 +386,16 @@ async def test_grok_stream_without_a_clean_end_is_an_error(fake_cli, grok_login,
             await adapter.generate_response("hi", "grok-4.7", {})
 
 
+async def test_grok_stream_that_ran_out_of_turns_is_an_error(fake_cli, grok_login):
+    from promptpressure.adapters import grok_adapter as adapter
+
+    fake_cli("grok", {"type": "text", "data": "Half an ans"},
+             {"type": "end", "stopReason": "max_turn_requests"})
+    with pytest.raises(RuntimeError, match="incomplete answer .max_turn_requests"):
+        with turn():
+            await adapter.generate_response("hi", "grok-4.7", {})
+
+
 async def test_opencode_asks_for_thinking_only_when_streaming(fake_cli):
     from promptpressure.adapters import opencode_go_adapter as adapter
 

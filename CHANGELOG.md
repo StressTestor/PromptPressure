@@ -11,6 +11,7 @@ human rubric review and dimension coverage.
 - immutable run manifests with corpus, source, runtime, judge, and per-row checksums
 - exact 15-cell dimension coverage gates and cell-level inter-judge agreement gates
 - installed `ppcompare` command for manifest-matched diagnostic comparisons
+- installed `ppagree` command that attaches two-judge agreement records to judged rows for the publication gate
 - OpenRouter Batch API submission, durable status receipts, and hybrid routing for independent versus dependent sequences
 - live run viewer at `/` and as the macOS app's first screen: runs read as a chat with the thinking trace in a dropdown, for app runs, terminal runs, and saved results
 - `--stream` on `promptpressure` and `pp run` requests tokens from the provider. off by default, and recorded in the run manifest
@@ -26,6 +27,8 @@ human rubric review and dimension coverage.
 - contributor-tier routes require an explicit public/synthetic data acknowledgement
 - the browser launcher page is replaced by the viewer
 - the macOS app writes sidecar output to `sidecar.log` instead of a pipe nothing reads, which could block the sidecar once it filled
+- dropped connections now retry and count as infra errors instead of model errors; transport timeouts with blank messages also count as infra, and are still not retried
+- the rate limiter now holds its configured rate instead of running at about double it; adapter rates are doubled to match, so real request speed is unchanged (OpenRouter stays near 10 requests per second)
 - OpenRouter reasoning details are preserved across dependent turns, and Claude Code session resumes are scoped by evaluation and model
 
 ## 3.3.0 - 2026-06-16

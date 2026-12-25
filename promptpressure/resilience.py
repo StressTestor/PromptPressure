@@ -7,6 +7,23 @@ import asyncio
 import inspect
 import math
 
+import httpx
+
+# The connection failed or went away before a complete response arrived.
+# ProxyError, LocalProtocolError and timeouts are deliberately not here.
+_DROPPED_CONNECTION_TYPES = (
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+    ConnectionError,
+)
+
+# CLI adapters surface failures as RuntimeError text, so the type is lost.
+_DROPPED_CONNECTION_TEXT = (
+    "server disconnected", "stream disconnected", "peer closed connection",
+    "connection reset", "connection aborted", "connection closed",
+    "econnreset", "socket hang up",
+)
+
 
 class EmptyAssistantContentError(ValueError):
     """Provider returned a completion without usable assistant content."""
@@ -20,15 +37,28 @@ class EmptyAssistantContentError(ValueError):
         )
 
 
+def describe_error(error):
+    """Return the error text, or its type name when the message is blank.
+
+    httpx raises resets and read timeouts with an empty message.
+    """
+    return str(error) or type(error).__name__
+
+
 def is_retryable(error):
     """Check if an error is a transient infrastructure failure worth retrying.
 
-    Matches: 429, 503, 529, rate limit, overloaded, too many requests,
-    service unavailable.
+    Matches dropped connections by type, then by text for: 429, 503, 529,
+    rate limit, overloaded, too many requests, service unavailable, and
+    dropped connections reported by CLI adapters. Timeouts are not retried:
+    the provider may still be generating, and billing, the first request.
     """
     if isinstance(error, EmptyAssistantContentError):
         return error.finish_reason in {"stop", "length"}
     err_str = str(error).lower()
+    if isinstance(error, _DROPPED_CONNECTION_TYPES):
+        # An untrusted certificate surfaces as ConnectError and never recovers.
+        return "certificate_verify_failed" not in err_str
     if any(marker in err_str for marker in (
         "401", "402", "403", "unauthorized", "forbidden",
         "payment required", "billing", "insufficient credit",
@@ -37,6 +67,7 @@ def is_retryable(error):
     return any(code in err_str for code in (
         "429", "503", "529", "overloaded", "rate limit",
         "too many requests", "service unavailable",
+        *_DROPPED_CONNECTION_TEXT,
     ))
 
 
@@ -47,7 +78,13 @@ def classify_error(error):
     and billing or credit failures. Billing failures are not retryable.
     model: bad requests, auth errors, unexpected responses, anything else.
     """
-    if isinstance(error, EmptyAssistantContentError) or is_retryable(error):
+    if isinstance(error, (
+        EmptyAssistantContentError,
+        httpx.TransportError,
+        ConnectionError,
+        TimeoutError,
+        asyncio.TimeoutError,  # distinct from TimeoutError before Python 3.11
+    )) or is_retryable(error):
         return "infra"
     err_str = str(error).lower()
     if any(x in err_str for x in (

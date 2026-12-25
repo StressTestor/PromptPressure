@@ -54,6 +54,7 @@ PromptPressure/
 │   ├── manifest.py           # immutable run provenance and source/corpus hashing
 │   ├── corpus_quality.py     # per-dimension publication coverage gates
 │   ├── judge_agreement.py    # paired judge agreement and stability gates
+│   ├── agreement_bundle.py   # attach two-judge agreement records to judged rows
 │   ├── compare.py            # installed manifest-matched diagnostic comparison CLI
 │   ├── metrics.py            # metric collection
 │   ├── per_turn_metrics.py   # per-turn metric tracking
@@ -306,6 +307,14 @@ CLI/model configuration, timestamps, token usage, each invocation, comparability
 blockers, publication blockers, and per-source/category disagreement summaries. it
 never rewrites the source run.
 
+`promptpressure.agreement_bundle` (`ppagree`) connects `judge_agreement.py` to
+`verdicts.py`. it takes a source run, two judged versions of it, and a file of human
+anchor counts, checks that both judged files descend from the same source rows, and
+writes a new bundle whose judge rows carry `judge_agreement`. agreement is pooled
+across tested models. the output keeps the source run's generation provenance, so
+`ppcompare` still compares the original runs, and records the harness that derived
+it separately.
+
 ### run provenance and comparison
 
 each run directory is exclusive and contains `manifest.json`, a matching
@@ -414,7 +423,7 @@ confirmation flag from the native UI.
 
 ### config / tier system
 
-`configs/*.yaml` files drive headless runs. `Settings` (pydantic-settings) validates the full config dict. adapter-specific usage accounting can write JSONL to the optional `usage_log` path and creates its parent directory when needed. resumable adapter sessions are scoped by evaluation ID, model, and conversation ID so conversations cannot cross run or sequence boundaries. OpenCode Go calls run in isolated process groups so a timeout or cancellation kills descendants and bounds pipe cleanup. empty OpenRouter completions with `stop` or `length` retry once at most; a `length` retry raises only its local token allowance using `empty_response_retry_token_multiplier` and the optional `empty_response_retry_max_tokens` cap. auth and billing failures never retry. accepted OpenRouter batch jobs write a receipt containing route, entry IDs, and a request digest; `--resume-openrouter-batch` validates that receipt and resumes polling without submitting another batch. results and `run.jsonl` retain per-attempt usage, retry counts, attempted/completed turn counts, and the failed turn. the `tier` field (`smoke` / `quick` / `full` / `deep`) filters the dataset cumulatively. optional `entry_ids` then selects exact, unique IDs from that tier while retaining the canonical corpus digest for targeted reruns. `pprepair` creates an immutable derived bundle by replacing only transport-failed rows with exact, transport-clean targeted reruns; model, corpus, generation controls, input identity, and both source digests are verified and retained. the shipped corpus currently selects 3 deterministic smoke entries, 6 entries at quick, and all 200 at full/deep. CI still fails closed unless every selected result has a behavioral verdict.
+`configs/*.yaml` files drive headless runs. `Settings` (pydantic-settings) validates the full config dict. adapter-specific usage accounting can write JSONL to the optional `usage_log` path and creates its parent directory when needed. resumable adapter sessions are scoped by evaluation ID, model, and conversation ID so conversations cannot cross run or sequence boundaries. OpenCode Go calls run in isolated process groups so a timeout or cancellation kills descendants and bounds pipe cleanup. empty OpenRouter completions with `stop` or `length` retry once at most; a `length` retry raises only its local token allowance using `empty_response_retry_token_multiplier` and the optional `empty_response_retry_max_tokens` cap. connections that drop before a complete response retry with the same backoff as 429/503; timeouts, auth failures, and billing failures never retry. accepted OpenRouter batch jobs write a receipt containing route, entry IDs, and a request digest; `--resume-openrouter-batch` validates that receipt and resumes polling without submitting another batch. results and `run.jsonl` retain per-attempt usage, retry counts, attempted/completed turn counts, and the failed turn. the `tier` field (`smoke` / `quick` / `full` / `deep`) filters the dataset cumulatively. optional `entry_ids` then selects exact, unique IDs from that tier while retaining the canonical corpus digest for targeted reruns. `pprepair` creates an immutable derived bundle by replacing only transport-failed rows with exact, transport-clean targeted reruns; model, corpus, generation controls, input identity, and both source digests are verified and retained. the shipped corpus currently selects 3 deterministic smoke entries, 6 entries at quick, and all 200 at full/deep. CI still fails closed unless every selected result has a behavioral verdict.
 
 `get_config()` caches validated settings by absolute file path for the current
 process. LM Studio uses the shared adapter contract, including full conversation
@@ -630,6 +639,7 @@ runs a headless eval from a YAML config file, writes CSV + HTML to `outputs/`.
 | OpenRouter batch data has a longer lifecycle | OpenRouter retains batch inputs and results for 30 days | use only data compatible with that retention period and set `batch_fallback_realtime: false` when route identity must fail closed |
 | contributor-tier model data handling is unsuitable for private prompts | contributor pricing permits the provider to use prompts and outputs for product improvement | use only public or synthetic corpora and set `data_policy_acknowledgement` accordingly; validation rejects unacknowledged contributor routes |
 | OpenRouter returns an empty assistant message | some routes finish with `stop` or exhaust the completion allowance with `length` without usable content | PromptPressure retries once; `length` uses a bounded larger allowance, and all attempts, usage, finish reasons, and costs remain in the artifacts |
+| recorded cost is lower than the provider bill after dropped connections | a provider can bill a completion whose response never arrived, and the retry is billed again | recorded cost counts only usage the provider returned. look for `attempts` entries with `status: error` and empty `usage`, then reconcile against the provider dashboard |
 
 ---
 

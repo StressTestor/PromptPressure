@@ -49,7 +49,7 @@ async def generate_response(prompt, model_name=DEFAULT_MODEL, config=None, messa
     }
     endpoint = (config.get("deepseek_endpoint") if config else None) or DEFAULT_ENDPOINT
 
-    await AsyncRateLimiter.wait("deepseek", rate=5.0, burst=10.0)
+    await AsyncRateLimiter.wait("deepseek", rate=10.0, burst=10.0)
 
     async with httpx.AsyncClient(timeout=120.0) as client:
         result = await post_chat(client, endpoint, headers=headers, data=data)

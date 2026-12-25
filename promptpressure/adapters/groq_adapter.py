@@ -41,7 +41,7 @@ async def generate_response(prompt, model_name="llama3-70b-8192", config=None, m
            or "https://api.groq.com/openai/v1/chat/completions"
     
     # Rate limiting
-    await AsyncRateLimiter.wait("groq", rate=5.0, burst=10.0)
+    await AsyncRateLimiter.wait("groq", rate=10.0, burst=10.0)
     
     timeout = config.get("timeout", 60.0) if config else 60.0
     async with httpx.AsyncClient(timeout=timeout) as client:

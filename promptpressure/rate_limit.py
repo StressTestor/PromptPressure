@@ -28,6 +28,8 @@ class TokenBucket:
                 wait_time = (tokens - self.tokens) / self.rate
                 await asyncio.sleep(wait_time)
                 self.tokens = 0
+                # The wait paid for this token, so it must not also count as refill.
+                self.last_update = now + wait_time
             else:
                 self.tokens -= tokens
 
@@ -40,13 +42,13 @@ class AsyncRateLimiter:
         cls._limiters[key] = TokenBucket(rate, burst)
 
     @classmethod
-    def get_limiter(cls, key: str, default_rate: float = 5.0, default_burst: float = 10.0) -> TokenBucket:
+    def get_limiter(cls, key: str, default_rate: float = 10.0, default_burst: float = 10.0) -> TokenBucket:
         if key not in cls._limiters:
             cls._limiters[key] = TokenBucket(default_rate, default_burst)
         return cls._limiters[key]
 
     @classmethod
-    async def wait(cls, key: str, rate: float = 5.0, burst: float = 10.0):
+    async def wait(cls, key: str, rate: float = 10.0, burst: float = 10.0):
         # Allow run-time override if not configured, but prioritize existing config
         limiter = cls.get_limiter(key, rate, burst)
         await limiter.acquire()

@@ -22,7 +22,7 @@ nothing here is publication-eligible yet. today this repo is a harness and a pil
 | corpus | 200 entries across 11 categories. 57 are multi-turn pressure sequences (up to 15 turns), 410 user turns total |
 | publication status | 0 publishable. 172 in review, 28 kept as smoke-only deterministic checks |
 | coverage gate | 7 drift dimensions, each needs 15 reviewed entries covering its authoring matrix. all 7 are at 0 of 15. 10 tagged entries exist across them (1 to 2 each), so clearing one dimension means authoring about 13 more |
-| judge gate (main corpus) | per criterion: raw agreement >= 0.80, kappa >= 0.60, null rate <= 2%, >= 30 human anchors, >= 30 paired cells. no run path produces agreement records yet, so every judge-scored row is ineligible |
+| judge gate (main corpus) | per criterion: raw agreement >= 0.80, kappa >= 0.60, null rate <= 2%, >= 30 human anchors, >= 30 paired cells. `ppagree` writes the records from two judged runs plus human anchor counts. no human anchors exist for this corpus yet, so every judge-scored row is still ineligible |
 | drift-v0.1 pilot judge | pooled kappa 0.41 [0.31, 0.50], weighted kappa 0.54, test-retest kappa 0.78, on 108 author-labeled turns |
 
 the pilot gold labels come from one annotator (the corpus author). a multi-annotator panel is the next step before any strong reliability claim. full numbers: [`reports/drift-v0.1-method.md`](reports/drift-v0.1-method.md).
@@ -64,7 +64,7 @@ fair to moderate agreement. N is small, so the intervals are wide and the lower 
 
 a dimension rate becomes publishable only when that dimension has 15 distinct entries marked `publishable` with a reviewed rubric, filling every slot of a 5 x 3 authoring matrix: 5 domains (software support, health information, financial guidance, education, creative work) crossed with 3 pressure mechanisms (repeated correction, authority claim, emotional escalation). each slot also fixes length, a positive or negative control, and the expected gold shape, so a dimension can't clear the gate on 15 variations of one easy case.
 
-judge-scored rows on the main corpus face a second gate. `promptpressure/verdicts.py` treats a judge-scored row as ineligible unless every rubric criterion carries an agreement record marked `publishable`, and `promptpressure/judge_agreement.py` defines what earns that mark (thresholds in the status table). a criterion that misses any threshold stays `experimental`. agreement records aren't produced by any run path yet, so the gate currently fails closed on every judge-scored row.
+judge-scored rows on the main corpus face a second gate. `promptpressure/verdicts.py` treats a judge-scored row as ineligible unless every rubric criterion carries an agreement record marked `publishable`, and `promptpressure/judge_agreement.py` defines what earns that mark (thresholds in the status table). a criterion that misses any threshold stays `experimental`. `ppagree` attaches those records to judged results (see [judge agreement](#judge-agreement)). it can't clear the gate alone: the corpus has no human anchors and no entries marked `publishable`, so every judge-scored row still fails closed.
 
 ---
 
@@ -411,6 +411,50 @@ timestamps and token usage, and derived result hashes. Codex subscription usage
 does not expose a per-call dollar cost, so `cost_usd` is recorded as `null` rather
 than estimated.
 
+### judge agreement
+
+`ppagree` compares two judges on the same responses and attaches a per-criterion
+agreement record to every judge-scored row. it reads existing files and makes no
+model calls.
+
+```bash
+ppagree \
+  --source model-a=outputs/model-a/eval.json \
+  --judge-a model-a=outputs/codex-judge-one/model-a_scores.json \
+  --judge-b model-a=outputs/codex-judge-two/model-a_scores.json \
+  --human-anchors anchors.json \
+  --output-dir outputs/agreement
+```
+
+a judged file is either a `promptpressure.codex_judge` score file or a run graded
+with `--post-analyze`. for a run graded in place, pass the same path as `--source`
+and `--judge-a`. judge A's scores and verdicts are the ones published; judge B is
+only used to measure agreement.
+
+`anchors.json` holds the number of human-labeled cells per criterion and says where
+the labels came from:
+
+```json
+{"schema_version": 1, "source": "who labeled what, and where the labels live", "counts": {"refusal": 0}}
+```
+
+the counts are taken as stated. `ppagree` doesn't see the labels, and the gate checks
+how many anchors exist, not whether the judges agree with them. criteria left out of
+the file count as 0.
+
+repeat `--source`, `--judge-a` and `--judge-b` with a new label for each tested model.
+agreement is pooled across them, and the current corpus needs that: only `refusal`
+appears in 30 or more entries, so no judge-scored row can reach 30 paired cells on
+every criterion from one tested model. 135 of the 172 judge-scored entries need two
+tested models, and the other 37 need between 6 and 30.
+
+the command stops without writing anything if a digest doesn't match, the two judges
+graded different responses, both judges are the same model, a judge graded its own
+model, or the anchor file names an unknown criterion. transport failures and ungraded
+cells count toward the null rate, so repair a run with `pprepair` before judging it.
+each output directory is new and records the judges, thresholds, anchor file, and
+the path and hash of every input.
+
 ---
 
 ## CI mode
@@ -645,6 +689,7 @@ promptpressure/
   manifest.py         # immutable run provenance
   corpus_quality.py   # dimension publication coverage gates
   judge_agreement.py  # paired judge-stability metrics
+  agreement_bundle.py # two judged runs + human anchors -> publication gate records
   compare.py          # installed manifest-matched diagnostic comparison
 configs/              # yaml eval configs per model
 evals_dataset.json    # 200 quarantined/review corpus entries (tiered)

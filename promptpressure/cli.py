@@ -44,6 +44,7 @@ from promptpressure.run_log import RunLog
 from promptpressure.resilience import (
     EmptyAssistantContentError,
     classify_error,
+    describe_error,
     increase_completion_allowance,
     is_retryable,
     retry_with_backoff,
@@ -84,7 +85,7 @@ def _attempt_record(*, attempt, max_tokens, diagnostics=None, error=None):
         "usage": details.get("usage") or {},
     }
     if error is not None:
-        record["error"] = str(error)
+        record["error"] = describe_error(error)
         record["error_type"] = classify_error(error)
         finish_reason = getattr(error, "finish_reason", None)
         if finish_reason is not None:
@@ -324,7 +325,7 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
         batch_mode: If True, route eligible entries through batch APIs.
         request_delay: Seconds between requests to avoid rate limits.
         turn_delay: Seconds between turns in multi-turn sequences.
-        max_retries: Max retries on retryable errors (429, 503).
+        max_retries: Max retries on retryable errors (429, 503, dropped connections).
     """
     # Give every invocation a stable scope for adapter state such as resumable
     # conversations. API callers already provide this identifier; headless CLI
@@ -855,7 +856,7 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
             plugin_scores = await plugin_manager.run_scorers(prompt_text, response, metadata)
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = describe_error(e)
             error_type = classify_error(e)
             finish_reason = getattr(e, "finish_reason", None)
             retries_used = getattr(e, "promptpressure_retries_used", retries_used)
@@ -880,7 +881,7 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
             record_response(success=False)
             record_api_request(model=model_name, adapter=adapter_name, duration=duration, success=False, error_type=type(e).__name__)
 
-            log_error(output_dir, f"Error on prompt '{prompt_text[:30]}...': {e}")
+            log_error(output_dir, f"Error on prompt '{prompt_text[:30]}...': {error_msg}")
 
         result_data = {
             "id": entry.get("id"),
@@ -1181,21 +1182,21 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
                         if provider_cost is not None:
                             sequence_cost += float(provider_cost)
                         record_realtime_usage(failed_usage)
-                error_msg = f"Turn {turn_idx}: {str(e)}"
+                error_msg = f"Turn {turn_idx}: {describe_error(e)}"
                 mt_error_type = classify_error(e)
                 success = False
                 failed_turn = {
                     "turn": turn_idx,
                     "user": turn_content,
                     "assistant": None,
-                    "error": str(e),
+                    "error": describe_error(e),
                     "error_type": mt_error_type,
                     "finish_reason": getattr(e, "finish_reason", None),
                     "retries": turn_retries,
                     "attempts": turn_attempts,
                 }
                 turn_responses.append(failed_turn)
-                log_error(output_dir, f"Error on '{entry.get('id')}' turn {turn_idx}: {e}")
+                log_error(output_dir, f"Error on '{entry.get('id')}' turn {turn_idx}: {describe_error(e)}")
                 break
 
         duration = time.time() - start_time
@@ -1516,7 +1517,7 @@ async def main_async():
     parser.add_argument("--turn-delay", type=float, default=2.0,
                         help="Seconds between turns in multi-turn sequences (default: 2.0)")
     parser.add_argument("--max-retries", type=int, default=3,
-                        help="Max retries on rate limit (429/503) errors with exponential backoff (default: 3)")
+                        help="Max retries on rate limit (429/503) errors and dropped connections, with exponential backoff (default: 3)")
     parser.add_argument(
         "--resume-openrouter-batch",
         metavar="RECEIPT",

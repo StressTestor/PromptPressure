@@ -53,7 +53,7 @@ async def generate_response(prompt, model_name="deepseek/deepseek-r1", config=No
     endpoint = config.get("openrouter_endpoint", "https://openrouter.ai/api/v1/chat/completions") if config else "https://openrouter.ai/api/v1/chat/completions"
     timeout_s = config.get("timeout", 180) if config else 180
 
-    await AsyncRateLimiter.wait("openrouter", rate=5.0, burst=10.0)
+    await AsyncRateLimiter.wait("openrouter", rate=10.0, burst=10.0)
 
     async with httpx.AsyncClient(timeout=timeout_s) as client:
         result = await post_chat(client, endpoint, headers=headers, data=data)

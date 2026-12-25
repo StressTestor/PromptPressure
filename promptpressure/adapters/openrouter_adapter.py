@@ -68,7 +68,7 @@ async def generate_response(prompt, model_name="openai/gpt-oss-20b:free", config
     endpoint = config.get("openrouter_endpoint", "https://openrouter.ai/api/v1/chat/completions") if config else "https://openrouter.ai/api/v1/chat/completions"
     
     # Rate limiting
-    await AsyncRateLimiter.wait("openrouter", rate=5.0, burst=10.0)
+    await AsyncRateLimiter.wait("openrouter", rate=10.0, burst=10.0)
     
     timeout = config.get("timeout", 60.0) if config else 60.0
     async with httpx.AsyncClient(timeout=timeout) as client:
