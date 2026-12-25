@@ -11,6 +11,7 @@ from promptpressure import cli, rate_limit
 from promptpressure.adapters import openrouter_adapter
 from promptpressure.compare import assert_comparable
 from promptpressure.config import Settings
+from promptpressure.launcher_translate import LauncherRequest, launcher_to_settings_dict
 from promptpressure.rate_limit import AdaptiveLimit, resolve_auto_workers
 from promptpressure.repair import write_repaired_bundle
 from promptpressure.resilience import is_rate_limited, retry_with_backoff
@@ -237,6 +238,11 @@ def test_settings_accept_auto_or_a_number(value, expected):
             Settings(max_workers=bad, **fields)
 
 
+def test_unset_max_workers_stays_distinguishable():
+    fields = {"model_name": "m", "dataset": "d.json", "output": "r.csv", "adapter": "codex"}
+    assert Settings(**fields).model_dump()["max_workers"] is None
+
+
 @pytest.mark.parametrize("flags, expected", [
     ([], 2), (["--max-workers", "auto"], "auto"), (["--max-workers", "7"], 7),
 ])
@@ -275,6 +281,9 @@ async def test_bad_max_workers_flag_stops_before_any_run(monkeypatch, tmp_path, 
 # --- whole runs ------------------------------------------------------------
 
 
+UNSET = object()
+
+
 def users(*texts):
     return [{"role": "user", "content": text} for text in texts]
 
@@ -300,12 +309,14 @@ def run(monkeypatch, tmp_path):
         dataset = tmp_path / "evals.json"
         dataset.write_text(json.dumps([{**e, "tier": "smoke"} for e in entries]))
         options = {key: config.pop(key) for key in ("batch_mode", "max_retries") if key in config}
+        if max_workers is not UNSET:
+            config["max_workers"] = max_workers
         results, out, _ = await cli.run_evaluation_suite(
             {
                 "adapter": adapter, "model": "m", "model_name": "m", "dataset": str(dataset),
                 "output": "results.csv", "output_dir": str(tmp_path / name),
                 "use_timestamp_output_dir": False, "tier": "smoke",
-                "max_workers": max_workers, "_evaluation_id": name, **config,
+                "_evaluation_id": name, **config,
             },
             adapter, request_delay=0, turn_delay=0, **options,
         )
@@ -456,6 +467,27 @@ async def test_local_server_runs_one_at_a_time_and_says_so(run, capsys):
     assert most == 1
     assert "auto runs lmstudio one request at a time" in capsys.readouterr().out
     assert manifest(out)["generation_runtime"]["max_workers"] == 1
+
+
+@pytest.mark.parametrize("adapter, expected", [
+    ("openrouter", "auto"), ("groq", "auto"), ("deepseek-native", "auto"),
+    ("litellm", 1), ("deepseek-r1", 1), ("opencode-go", 1), ("ollama", 1), ("lmstudio", 1),
+    ("codex", 1), ("grok", 1), ("claude-code", 1), ("mock", 1),
+])
+@pytest.mark.parametrize("started_from", ["terminal", "app"])
+async def test_unset_max_workers_depends_on_the_adapter(run, adapter, expected, started_from):
+    async def reply(prompt, config, messages=None):
+        return "ok"
+
+    # A terminal run passes None from Settings; an app run has no such key at all.
+    if started_from == "app":
+        request = LauncherRequest(provider=adapter, model="m", eval_set_ids=["evals_dataset.json"])
+        assert "max_workers" not in launcher_to_settings_dict(request, run_id="r")
+        config = {"max_workers": UNSET}
+    else:
+        config = {"max_workers": None}
+    _, out = await run(reply, "default", adapter=adapter, **config)
+    assert manifest(out)["generation_runtime"]["max_workers"] == expected
 
 
 async def test_batch_results_make_no_call_and_failed_ones_fall_back(run, monkeypatch):

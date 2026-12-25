@@ -41,7 +41,7 @@ from promptpressure.manifest import (
     stamp_manifest_digest,
 )
 from promptpressure.live import LiveRun
-from promptpressure.rate_limit import AdaptiveLimit, resolve_auto_workers
+from promptpressure.rate_limit import AdaptiveLimit, default_workers, resolve_auto_workers
 from promptpressure.run_log import RunLog
 from promptpressure.resilience import (
     EmptyAssistantContentError,
@@ -432,7 +432,7 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
     metrics_collector = MetricsCollector()
     cost_tracker = CostTracker()
     collect_metrics = config.get("collect_metrics", True)
-    concurrency = config.get("max_workers", 10) # Default to higher concurrency for async
+    concurrency = config.get("max_workers")
 
     def record_realtime_usage(usage):
         """Account for one provider attempt when usage metadata is available."""
@@ -477,6 +477,8 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
             adapter_fn = load_adapter(adapter_name)
 
     adapter_name = resolved_adapter_name
+    if concurrency is None:
+        concurrency = default_workers(adapter_name)
     limiter = None
     if concurrency == "auto":
         concurrency = resolve_auto_workers(adapter_name)
@@ -1592,7 +1594,9 @@ async def main_async():
                              "written. Recorded in the run manifest (default: off).")
     parser.add_argument("--max-workers", type=_max_workers_arg, metavar="auto|N", default=None,
                         help="Concurrent requests, 1-10, or auto to adapt to the provider's "
-                             "rate limit (default: max_workers from the config)")
+                             "rate limit (default: max_workers from the config, or "
+                             "the adapter's default: auto for openrouter, groq and "
+                             "deepseek_native, else 1)")
     parser.add_argument("--request-delay", type=float, default=None,
                         help="Seconds between requests to avoid rate limits "
                              "(default: 1.0, or 0 for mock)")

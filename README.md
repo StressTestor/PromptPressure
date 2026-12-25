@@ -499,7 +499,8 @@ options:
   --quick           shortcut for --tier quick
   --stream          show tokens in the live viewer as they arrive (changes the request)
   --no-batch        force real-time (batch is default for litellm + full/deep)
-  --max-workers     concurrent requests, 1-10, or auto to adapt to the provider (default: from the config)
+  --max-workers     concurrent requests, 1-10, or auto to adapt to the provider (default: from the config,
+                    else auto for openrouter, groq and deepseek_native, and 1 for other adapters)
   --request-delay   seconds before each single-turn request (default: 1.0; 0 for mock)
   --turn-delay      seconds between turns of a sequence (default: 2.0; 0 for mock)
   --post-analyze    post-eval grading via groq or openrouter

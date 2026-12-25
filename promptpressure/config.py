@@ -82,9 +82,9 @@ class Settings(BaseSettings):
     tier: Literal["smoke", "quick", "full", "deep"] = Field("quick", description="Run tier: smoke (<60s CI), quick (<10min), full (~1hr), deep (all)")
 
     # Performance settings
-    max_workers: Union[Annotated[int, Field(ge=1, le=10)], Literal["auto"]] = Field(
-        1,
-        description="Number of concurrent workers for prompt evaluation, or auto to adapt to the provider's rate limit",
+    max_workers: Optional[Union[Annotated[int, Field(ge=1, le=10)], Literal["auto"]]] = Field(
+        None,
+        description="Number of concurrent workers for prompt evaluation, or auto to adapt to the provider's rate limit. Unset means auto for openrouter, groq and deepseek_native, and 1 for other adapters",
     )
     batch: bool = Field(False, description="Whether batch execution was requested")
     batch_route: Optional[str] = Field(None, description="Provider catalog route identifying a batch-priced model")
