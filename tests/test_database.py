@@ -1,8 +1,9 @@
 import logging
 import sqlite3
+import time
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from promptpressure import database
 
@@ -52,6 +53,14 @@ async def test_new_database_has_results_index(db_path):
     assert _has_index(db_path)
 
 
+async def test_in_memory_database_keeps_its_tables(db_path, monkeypatch):
+    monkeypatch.setattr(database, "DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+    engine = await database.init_db()
+    async with engine.connect() as conn:
+        assert (await conn.execute(text("SELECT count(*) FROM results"))).scalar() == 0
+    await engine.dispose()
+
+
 async def test_existing_database_gains_results_index(db_path):
     await _make_old_db(db_path)
     await _init()
@@ -63,7 +72,6 @@ async def test_existing_database_gains_results_index(db_path):
 
 async def test_locked_database_still_opens_and_index_is_retried_later(db_path, monkeypatch, caplog):
     await _make_old_db(db_path)
-    monkeypatch.setattr(database, "DATABASE_URL", f"{database.DATABASE_URL}?timeout=0")
     writer = sqlite3.connect(db_path, isolation_level=None)
     writer.execute("BEGIN IMMEDIATE")
     try:
@@ -93,4 +101,43 @@ async def test_read_only_database_still_opens(db_path, monkeypatch):
         rows = (await session.execute(select(database.Result.evaluation_id))).scalars().all()
     await engine.dispose()
     assert rows == ["e1"]
+    assert not _has_index(db_path)
+
+
+async def test_slow_build_gives_up_the_write_lock_and_leaves_the_connection_usable(db_path, monkeypatch, caplog):
+    await _make_old_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)"
+            " INSERT INTO results (evaluation_id, prompt_text, model, adapter, latency_ms, success)"
+            " SELECT 'e2', 'hi', 'm', 'mock', 1.0, 1 FROM n"
+        )
+    conn.close()
+    monkeypatch.setattr(database, "_SQLITE_BUILD_SECONDS", -1)
+    engine = await database.init_db()
+    assert "interrupted" in caplog.text
+    assert not _has_index(db_path)
+
+    # Another process can write at once, and this engine is not held to the build limits.
+    writer = sqlite3.connect(db_path, timeout=0)
+    writer.execute("UPDATE results SET model = 'x' WHERE evaluation_id = 'e1'")
+    writer.commit()
+    writer.close()
+    async with engine.connect() as conn:
+        assert (await conn.execute(text("PRAGMA busy_timeout"))).scalar() == 5000
+        assert (await conn.execute(text("SELECT count(*) FROM results WHERE model <> 'y'"))).scalar() == 20001
+    await engine.dispose()
+
+
+async def test_locked_database_does_not_make_init_db_wait(db_path, monkeypatch):
+    await _make_old_db(db_path)
+    writer = sqlite3.connect(db_path, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        start = time.monotonic()
+        await _init()
+        # The default busy timeout would make this 5 s.
+        assert time.monotonic() - start < 4
+    finally:
+        writer.close()
     assert not _has_index(db_path)

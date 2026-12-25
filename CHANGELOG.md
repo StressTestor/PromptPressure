@@ -30,7 +30,7 @@ human rubric review and dimension coverage.
 - the macOS app writes sidecar output to `sidecar.log` instead of a pipe nothing reads, which could block the sidecar once it filled
 - dropped connections now retry and count as infra errors instead of model errors; transport timeouts with blank messages also count as infra, and are still not retried
 - the rate limiter now holds its configured rate instead of running at about double it; adapter rates are doubled to match, so real request speed is unchanged (OpenRouter stays near 10 requests per second)
-- `results.evaluation_id` is indexed. existing databases get the index the first time they are opened, which blocks writes to `results` while it builds (about 1 to 3 s per million rows). on SQLite, a run that is writing at that moment fails with `database is locked` if the build takes over 5 s, so on a very large history or a slow machine open the database once while nothing is running, or run `CREATE INDEX ix_results_evaluation_id ON results (evaluation_id)` yourself first
+- `results.evaluation_id` is indexed. existing databases get the index when first opened, which blocks writes to `results` while it builds (about 1 to 3 s per million rows). on SQLite a build that is not done after 3 s is dropped, so that runs in other processes do not fail with `database is locked`, and tried again 10 minutes later or by the next process. if the log keeps saying `Could not add index`, run `CREATE INDEX ix_results_evaluation_id ON results (evaluation_id)` once while nothing is running
 - OpenRouter reasoning details are preserved across dependent turns, and Claude Code session resumes are scoped by evaluation and model
 
 ## 3.3.0 - 2026-06-16

@@ -132,20 +132,32 @@ class AuditLog(Base):
 
 
 _RESULTS_INDEX = next(iter(Result.__table__.indexes))
-_INDEX_RETRY_SECONDS = 60
+_INDEX_RETRY_SECONDS = 600
+_SQLITE_BUILD_SECONDS = 3  # other processes' writes fail after waiting 5 s
 _next_index_check = float("-inf")
+
+
+async def _limit_sqlite_build(conn) -> None:
+    """Take the write lock only if it is free, and give it back before other writers time out."""
+    await conn.execute(text("PRAGMA busy_timeout = 0"))
+    await conn.execute(text("BEGIN IMMEDIATE"))
+    await conn.execute(text("PRAGMA busy_timeout = 1000"))  # for readers, at commit
+    deadline = time.monotonic() + _SQLITE_BUILD_SECONDS
+    driver = (await conn.get_raw_connection()).driver_connection
+    await driver.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
 
 
 async def _ensure_results_index(engine) -> None:
     """Index a results table that predates the index; create_all skips existing tables.
 
-    The app works without the index, so a locked or read-only database is logged
-    and retried later rather than raised.
+    The app works without the index, so a locked, read-only or too slow database is
+    logged and retried later rather than raised.
     """
     global _next_index_check
     if time.monotonic() < _next_index_check:
         return
     _next_index_check = time.monotonic() + _INDEX_RETRY_SECONDS
+    limited = False
     try:
         async with engine.begin() as conn:
             if not await conn.run_sync(lambda c: inspect(c).has_index("results", _RESULTS_INDEX.name)):
@@ -155,10 +167,16 @@ async def _ensure_results_index(engine) -> None:
                     # but blocks writes to results while it runs. The timeout stops it
                     # queueing behind an open transaction with every later write behind it.
                     await conn.execute(text("SET LOCAL lock_timeout = '1s'"))
+                elif conn.dialect.name == "sqlite":
+                    limited = True
+                    await _limit_sqlite_build(conn)
                 await conn.execute(CreateIndex(_RESULTS_INDEX, if_not_exists=True))
         _next_index_check = float("inf")
     except DBAPIError as e:
         logging.warning("Could not add index %s, continuing without it: %s", _RESULTS_INDEX.name, e.orig)
+    finally:
+        if limited:
+            await engine.dispose()  # drop the connection that carries the SQLite limits
 
 
 async def init_db():
