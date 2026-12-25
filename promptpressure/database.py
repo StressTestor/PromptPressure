@@ -1,10 +1,14 @@
+import logging
 import os
+import time
 from datetime import datetime
 from typing import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-from sqlalchemy import String, Text, DateTime, Float, ForeignKey, Integer, Boolean, JSON
+from sqlalchemy import String, Text, DateTime, Float, ForeignKey, Integer, Boolean, JSON, inspect, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.schema import CreateIndex
 
 # Use SQLite by default, but allow override for PostgreSQL
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///data/promptpressure.db")
@@ -58,7 +62,7 @@ class Result(Base):
     __tablename__ = "results"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    evaluation_id: Mapped[int] = mapped_column(ForeignKey("evaluations.id"))
+    evaluation_id: Mapped[int] = mapped_column(ForeignKey("evaluations.id"), index=True)
     prompt_id: Mapped[str] = mapped_column(String, nullable=True) # ID from the dataset
     prompt_text: Mapped[str] = mapped_column(Text)
     response_text: Mapped[str] = mapped_column(Text, nullable=True, default="")
@@ -127,10 +131,41 @@ class AuditLog(Base):
     timestamp: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+_RESULTS_INDEX = next(iter(Result.__table__.indexes))
+_INDEX_RETRY_SECONDS = 60
+_next_index_check = float("-inf")
+
+
+async def _ensure_results_index(engine) -> None:
+    """Index a results table that predates the index; create_all skips existing tables.
+
+    The app works without the index, so a locked or read-only database is logged
+    and retried later rather than raised.
+    """
+    global _next_index_check
+    if time.monotonic() < _next_index_check:
+        return
+    _next_index_check = time.monotonic() + _INDEX_RETRY_SECONDS
+    try:
+        async with engine.begin() as conn:
+            if not await conn.run_sync(lambda c: inspect(c).has_index("results", _RESULTS_INDEX.name)):
+                if conn.dialect.name == "postgresql":
+                    # Not CONCURRENTLY: interrupted, that leaves an invalid index which
+                    # later checks take for a good one. A plain build rolls back cleanly
+                    # but blocks writes to results while it runs. The timeout stops it
+                    # queueing behind an open transaction with every later write behind it.
+                    await conn.execute(text("SET LOCAL lock_timeout = '1s'"))
+                await conn.execute(CreateIndex(_RESULTS_INDEX, if_not_exists=True))
+        _next_index_check = float("inf")
+    except DBAPIError as e:
+        logging.warning("Could not add index %s, continuing without it: %s", _RESULTS_INDEX.name, e.orig)
+
+
 async def init_db():
     engine = create_async_engine(DATABASE_URL, echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await _ensure_results_index(engine)
     return engine
 
 async def get_db_session(engine) -> AsyncGenerator[AsyncSession, None]:
