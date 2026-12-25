@@ -7,6 +7,7 @@ import json
 import hashlib
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from collections import Counter, deque
@@ -35,9 +36,11 @@ from promptpressure.verdicts import is_publication_eligible, verdict_from_scores
 # the shipped corpus's largest single entry without truncation.
 DEFAULT_MAX_PAYLOAD_CHARS = 128_000
 DEFAULT_MAX_ENTRIES = 8
-# Codex subscription rate limits are not documented, and one rejected call fails
-# the whole run, so parallel calls are opt-in.
+# Codex subscription rate limits are not documented, so parallel calls are opt-in.
 DEFAULT_CONCURRENCY = 1
+# Once back-off reaches serial, a further rejection fails the run. Wait first so
+# that a per-minute limit used up by the concurrent calls has time to reset.
+SERIAL_BACKOFF_PAUSE_SECONDS = 60.0
 REPEAT_ORDERING_POLICY = "sha256_repeat_and_entry_id_v1"
 
 
@@ -417,6 +420,45 @@ def apply_repeat_consensus(
     return scored
 
 
+class CodexRateLimitError(RuntimeError):
+    """Codex rejected a call for rate-limit or overload reasons."""
+
+
+# Status numbers count only next to a word such as "status": bare digits also
+# occur in request ids and token counts.
+_RATE_LIMIT_TEXT = re.compile(
+    r"too many (?:concurrent )?requests|rate[ _-]?limit|overloaded|at capacity"
+    r"|high demand|service unavailable"
+    r"|\b(?:status|http|code|error)(?: code)?\W{0,3}(?:429|503|529)\b",
+    re.IGNORECASE,
+)
+# Fewer simultaneous calls cannot fix an exhausted plan or a login problem.
+_NOT_RATE_LIMIT_TEXT = re.compile(
+    r"usage[ _]limit|quota|billing|payment required|insufficient credit"
+    r"|unauthorized|forbidden",
+    re.IGNORECASE,
+)
+
+
+def _codex_failure(returncode: int, stdout: str, stderr: str) -> RuntimeError:
+    """Classify a failed call from Codex's own error text.
+
+    With --json the reason is an event on stdout. Raw stdout is never matched
+    because it can also carry model output.
+    """
+    # Imported here because the adapters package loads every HTTP client.
+    from promptpressure.adapters.codex_adapter import _structured_error
+
+    reason = _structured_error(stdout) or stderr.strip()
+    detail = reason or stdout.strip() or "unknown error"
+    limited = _RATE_LIMIT_TEXT.search(reason) and not _NOT_RATE_LIMIT_TEXT.search(
+        reason
+    )
+    return (CodexRateLimitError if limited else RuntimeError)(
+        f"Codex CLI exited {returncode}: {detail[:1000]}"
+    )
+
+
 def _parse_codex_usage(stdout: str) -> dict[str, int]:
     usage: dict[str, int] = {}
     for line in stdout.splitlines():
@@ -478,9 +520,8 @@ def run_codex_chunk(
             check=False,
         )
         if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout or "unknown error").strip()
-            raise RuntimeError(
-                f"Codex CLI exited {completed.returncode}: {detail[:1000]}"
+            raise _codex_failure(
+                completed.returncode, completed.stdout or "", completed.stderr or ""
             )
         if not output.is_file():
             raise RuntimeError("Codex CLI did not write the structured output file")
@@ -611,13 +652,23 @@ def _score_sources(
     *,
     executor,
     concurrency: int,
-) -> dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
+) -> tuple[
+    dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]],
+    list[dict[str, Any]],
+]:
     """Judge every source under one global bound on simultaneous calls.
+
+    Return the scored rows and invocations by source, then rejected attempts.
 
     Only this thread schedules work, and it submits a call only when a slot is
     free. A failure or Ctrl-C therefore starts nothing further; at most
     ``concurrency - 1`` other calls (``concurrency`` for Ctrl-C) are already
     running and finish in the background with their results discarded.
+
+    A rate-limit rejection halves the bound and requeues the chunk. Calls that
+    started under an older bound do not halve it again, so fewer than
+    ``2 * concurrency`` attempts can be rejected in total. A call rejected at a
+    bound of 1 fails the run, as a serial run would.
     """
     if concurrency < 1:
         raise ValueError("concurrency must be at least 1")
@@ -637,11 +688,14 @@ def _score_sources(
                     )
                 except StopIteration as stop:
                     finished[label] = stop.value
-        return finished
+        return finished, []
 
     queue: deque[tuple[str, int, list[Mapping[str, Any]]]] = deque()
     outputs: dict[str, list[Any]] = {}
-    running: dict[Future, tuple[str, int]] = {}
+    running: dict[Future, tuple[str, int, list[Mapping[str, Any]], int]] = {}
+    rejected: list[dict[str, Any]] = []
+    bound = concurrency
+    paused = False
 
     def advance(label: str, results: Iterator[Any] | None) -> None:
         try:
@@ -659,18 +713,41 @@ def _score_sources(
         for label in plans:
             advance(label, None)
         while queue or running:
-            while queue and len(running) < concurrency:
+            while queue and len(running) < bound:
                 label, index, chunk = queue.popleft()
-                running[pool.submit(executor, chunk, judge_config)] = (label, index)
+                future = pool.submit(executor, chunk, judge_config)
+                running[future] = (label, index, chunk, bound)
             done, _ = wait(running, return_when=FIRST_COMPLETED)
             for future in [future for future in running if future in done]:
-                label, index = running.pop(future)
-                outputs[label][index] = future.result()
+                label, index, chunk, started_bound = running.pop(future)
+                try:
+                    outputs[label][index] = future.result()
+                except CodexRateLimitError as error:
+                    if started_bound == 1:
+                        raise
+                    rejected.append({
+                        "source": label,
+                        "entry_ids": [entry["id"] for entry in chunk],
+                        "rejected_at": _utc_now(),
+                        "concurrency_bound": started_bound,
+                        "error": str(error),
+                    })
+                    queue.appendleft((label, index, chunk))
+                    if started_bound == bound:
+                        bound //= 2
+                        print(
+                            f"{error}\nlowering judge concurrency to {bound}",
+                            file=sys.stderr,
+                        )
+                    continue
                 if None not in outputs[label]:
                     advance(label, iter(outputs[label]))
+            if bound == 1 and not running and not paused:
+                time.sleep(SERIAL_BACKOFF_PAUSE_SECONDS)
+                paused = True
     finally:
         pool.shutdown(wait=False)
-    return {label: finished[label] for label in plans}
+    return {label: finished[label] for label in plans}, rejected
 
 
 def score_bundle_rows(
@@ -684,9 +761,10 @@ def score_bundle_rows(
 
     ``executor`` must be thread-safe when ``concurrency`` is above 1.
     """
-    return _score_sources(
+    scored, _ = _score_sources(
         {"rows": rows}, judge_config, executor=executor, concurrency=concurrency
-    )["rows"]
+    )
+    return scored["rows"]
 
 
 def finalize_scored_rows(
@@ -794,6 +872,7 @@ def build_derived_manifest(
     started_at: str,
     completed_at: str,
     concurrency: int = 1,
+    rejected_invocations: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Bind immutable inputs, scorer policy, calls, and derived row hashes."""
     source_records: dict[str, Any] = {}
@@ -875,6 +954,11 @@ def build_derived_manifest(
         },
         "comparability": assess_source_comparability(sources),
         "max_concurrent_invocations": concurrency,
+        "lowest_concurrency_bound": min(
+            (call["concurrency_bound"] // 2 for call in rejected_invocations),
+            default=concurrency,
+        ),
+        "rejected_invocations": [dict(call) for call in rejected_invocations],
         "invocations": [dict(invocation) for invocation in invocations],
     }
     manifest["manifest_digest"] = manifest_digest(manifest)
@@ -1212,6 +1296,16 @@ def _render_results_markdown(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _new_output_path(output_dir: str | Path) -> Path:
+    output = Path(output_dir).expanduser()
+    if not output.is_absolute():
+        output = Path.cwd() / output
+    output = output.absolute()
+    if output.exists():
+        raise FileExistsError(f"derived output already exists: {output}")
+    return output
+
+
 def write_derived_bundle(
     output_dir: str | Path,
     *,
@@ -1220,12 +1314,7 @@ def write_derived_bundle(
     summary: Mapping[str, Any],
 ) -> dict[str, Path]:
     """Atomically create a new derived bundle without replacing any artifact."""
-    output = Path(output_dir).expanduser()
-    if not output.is_absolute():
-        output = Path.cwd() / output
-    output = output.absolute()
-    if output.exists():
-        raise FileExistsError(f"derived output already exists: {output}")
+    output = _new_output_path(output_dir)
     output.parent.mkdir(parents=True, exist_ok=True)
     filenames: dict[str, str] = {}
     with tempfile.TemporaryDirectory(
@@ -1277,6 +1366,12 @@ def run_derived_scoring(
     sources = {
         label: load_source_bundle(path) for label, path in source_paths.items()
     }
+    # Fail before any call is paid for, not after the last one.
+    _new_output_path(output_dir)
+    if codex_cli_version is None:
+        codex_cli_version = subprocess.check_output(
+            [codex_bin, "--version"], text=True, stderr=subprocess.STDOUT
+        ).strip()
     if executor is None:
         def configured_executor(chunk, config):
             return run_codex_chunk(chunk, config, codex_bin=codex_bin)
@@ -1285,7 +1380,7 @@ def run_derived_scoring(
 
     results: dict[str, list[dict[str, Any]]] = {}
     invocations: list[dict[str, Any]] = []
-    scored_sources = _score_sources(
+    scored_sources, rejected = _score_sources(
         {label: source["rows"] for label, source in sources.items()},
         judge_config,
         executor=configured_executor,
@@ -1295,10 +1390,6 @@ def run_derived_scoring(
         results[label] = scored
         invocations.extend({**call, "source": label} for call in calls)
 
-    if codex_cli_version is None:
-        codex_cli_version = subprocess.check_output(
-            [codex_bin, "--version"], text=True, stderr=subprocess.STDOUT
-        ).strip()
     completed_at = _utc_now()
     comparability = assess_source_comparability(sources)
     summary = build_summary(
@@ -1315,6 +1406,7 @@ def run_derived_scoring(
         started_at=started_at,
         completed_at=completed_at,
         concurrency=concurrency,
+        rejected_invocations=rejected,
     )
     paths = write_derived_bundle(
         output_dir,
@@ -1373,8 +1465,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_CONCURRENCY,
         help=(
             "maximum simultaneous Codex calls across all sources (default: "
-            "%(default)s, one at a time). any failed call, including a rate-limit "
-            "rejection, fails the run, so lower this if Codex reports one"
+            "%(default)s, one at a time). above 1, a rate-limit rejection halves "
+            "this and retries the call; any other failed call fails the run"
         ),
     )
     args = parser.parse_args(argv)

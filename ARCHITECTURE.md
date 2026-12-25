@@ -303,8 +303,9 @@ accommodates the shipped long-context corpus without truncating a row. initial
 disagreements receive one targeted third judgment and resolve per criterion by
 majority; missing or invalid adjudication still fails closed. calls share one
 global `--concurrency` bound (default 1, serial) across sources, repeats, and chunks, and
-results are assembled in plan order; the first failed call stops new calls and no
-bundle is written. its exclusive output
+results are assembled in plan order. above 1, a rate-limit rejection halves the
+bound and requeues the chunk; any other failed call, or a rejection at 1, stops new
+calls and no bundle is written. its exclusive output
 directory records source file hashes, source and derived row hashes, scorer schema,
 CLI/model configuration, timestamps, token usage, each invocation, comparability
 blockers, publication blockers, and per-source/category disagreement summaries. it
