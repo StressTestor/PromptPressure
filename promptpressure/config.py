@@ -4,11 +4,13 @@ Handles loading and validation of configuration with secure secret management.
 """
 import os
 from pathlib import Path
-from typing import Dict, Optional, List, Literal
+from typing import Annotated, Dict, Optional, List, Literal, Union
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from promptpressure.rate_limit import resolve_auto_workers
 
 # Load environment variables from .env file if it exists
 load_dotenv()
@@ -80,7 +82,10 @@ class Settings(BaseSettings):
     tier: Literal["smoke", "quick", "full", "deep"] = Field("quick", description="Run tier: smoke (<60s CI), quick (<10min), full (~1hr), deep (all)")
 
     # Performance settings
-    max_workers: int = Field(1, ge=1, le=10, description="Number of concurrent workers for prompt evaluation")
+    max_workers: Union[Annotated[int, Field(ge=1, le=10)], Literal["auto"]] = Field(
+        1,
+        description="Number of concurrent workers for prompt evaluation, or auto to adapt to the provider's rate limit",
+    )
     batch: bool = Field(False, description="Whether batch execution was requested")
     batch_route: Optional[str] = Field(None, description="Provider catalog route identifying a batch-priced model")
     batch_fallback_realtime: bool = Field(True, description="Allow failed batch items to retry through real-time inference")
@@ -185,6 +190,9 @@ class Settings(BaseSettings):
         """Validate configuration integrity."""
         if not self.model:
             self.model = self.model_name
+
+        if self.max_workers == "auto":
+            resolve_auto_workers(self.adapter)
 
         if (
             self.empty_response_retry_max_tokens is not None

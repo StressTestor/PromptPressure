@@ -15,6 +15,7 @@ human rubric review and dimension coverage.
 - OpenRouter Batch API submission, durable status receipts, and hybrid routing for independent versus dependent sequences
 - live run viewer at `/` and as the macOS app's first screen: runs read as a chat with the thinking trace in a dropdown, for app runs, terminal runs, and saved results
 - `--stream` on `promptpressure` and `pp run` requests tokens from the provider. off by default, and recorded in the run manifest
+- `max_workers: auto` and `--max-workers auto|N`: `auto` raises the number of concurrent requests until the provider pushes back. supported by `openrouter`, `groq`, `deepseek_native` and `mock`; the default is still 1
 - `/live` API routes for recordings, saved results, and starting a saved config
 - CI job that builds the macOS app and runs its checks
 - reproducible OpenRouter configs for Muse Spark 1.3 Contributor and Gemini 3.8 Flash batch

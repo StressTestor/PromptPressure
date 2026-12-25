@@ -21,11 +21,25 @@ configs are YAML files in `configs/`. pass one or more to the CLI with `--multi-
 
 | setting | type | required | what it does |
 |---------|------|----------|--------------|
-| `max_workers` | int | no | concurrent eval threads, 1-10 (default: 1) |
+| `max_workers` | int or `auto` | no | concurrent requests, 1-10, or `auto` (default: 1). `--max-workers` overrides it |
 | `timeout` | int | no | per-prompt timeout in seconds (default: 120) |
 
 request pacing is set on the command line with `--request-delay` (default: 1.0) and
 `--turn-delay` (default: 2.0). both default to 0 for `mock`.
+
+### `max_workers: auto`
+
+`auto` looks for the provider's own limit instead of using a fixed number. it starts at 2 requests
+at a time and climbs to at most 10. a 429, 503 or 529 halves it, and `Retry-After` (up to 60 s)
+pauses every request.
+
+- `openrouter`, `groq`, `deepseek_native` and `mock` support it
+- `opencode_go`, `ollama` and `lmstudio` answer one request at a time, so `auto` runs them at 1 and says so
+- every other adapter refuses it. `litellm` and `deepseek_r1` can attach reasoning or usage to the wrong reply when calls overlap, and the `codex`, `grok` and `claude_code` CLIs have not been tested above their configured counts. set a number for these
+- rate-limit errors do not count against `--max-retries`. they are retried until nothing but rejections has come back for five minutes, as with a used-up daily quota. `--max-retries 0` still means no retries
+- the delays apply within each prompt and do not hold up other prompts, so they do not pace the run. to pace it, set a number
+- every prompt opens at the start, so the viewer shows prompts waiting their turn as running. reported latency leaves the wait out
+- the manifest records `auto` and its ceiling. what the run reached is in `metrics.json` and the last line of `run.jsonl`. `ppcompare` accepts two `auto` runs, but not an `auto` run and a fixed one
 
 ## metrics and reporting
 

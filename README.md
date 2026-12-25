@@ -488,6 +488,7 @@ $ promptpressure --help
 usage: promptpressure [-h] [--multi-config MULTI_CONFIG [MULTI_CONFIG ...]]
                       [--post-analyze {groq,openrouter}] [--schema] [--ci]
                       [--tier {smoke,quick,full,deep}] [--smoke] [--quick]
+                      [--max-workers auto|N]
                       [--request-delay REQUEST_DELAY] [--turn-delay TURN_DELAY]
                       {plugins} ...
 
@@ -498,6 +499,7 @@ options:
   --quick           shortcut for --tier quick
   --stream          show tokens in the live viewer as they arrive (changes the request)
   --no-batch        force real-time (batch is default for litellm + full/deep)
+  --max-workers     concurrent requests, 1-10, or auto to adapt to the provider (default: from the config)
   --request-delay   seconds before each single-turn request (default: 1.0; 0 for mock)
   --turn-delay      seconds between turns of a sequence (default: 2.0; 0 for mock)
   --post-analyze    post-eval grading via groq or openrouter

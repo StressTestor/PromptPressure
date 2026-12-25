@@ -88,13 +88,16 @@ class RunLog:
         }
         self._file.write(json.dumps(line) + "\n")
 
-    def close(self):
+    def close(self, adaptive_concurrency=None):
         """Write summary line and close the file."""
-        self._file.write(json.dumps({
+        line = {
             "type": "summary",
             "ts": _utc_timestamp(),
             "total_requests": self._count,
-        }) + "\n")
+        }
+        if adaptive_concurrency is not None:
+            line["adaptive_concurrency"] = adaptive_concurrency
+        self._file.write(json.dumps(line) + "\n")
         self._file.close()
 
     @property

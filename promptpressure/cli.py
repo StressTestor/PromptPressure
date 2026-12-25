@@ -7,6 +7,7 @@ import csv
 import traceback
 import time
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -40,6 +41,7 @@ from promptpressure.manifest import (
     stamp_manifest_digest,
 )
 from promptpressure.live import LiveRun
+from promptpressure.rate_limit import AdaptiveLimit, resolve_auto_workers
 from promptpressure.run_log import RunLog
 from promptpressure.resilience import (
     EmptyAssistantContentError,
@@ -475,6 +477,15 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
             adapter_fn = load_adapter(adapter_name)
 
     adapter_name = resolved_adapter_name
+    limiter = None
+    if concurrency == "auto":
+        concurrency = resolve_auto_workers(adapter_name)
+        if concurrency == "auto":
+            limiter = AdaptiveLimit()
+        else:
+            print(f"max_workers: auto runs {adapter_name} one request at a time")
+    # The most prompts or calls that can be in progress at once.
+    max_concurrency = limiter.ceiling if limiter else concurrency
     default_request_delay, default_turn_delay = default_delays(adapter_name)
     if request_delay is None:
         request_delay = default_request_delay
@@ -507,6 +518,8 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
             [str(entry.get("id")) for entry in prompts]
         ),
     }
+    if limiter:
+        manifest_config["generation_runtime"]["max_workers_ceiling"] = limiter.ceiling
     if live_run.streaming:
         # A streamed request is not the request a non-streamed run sent, so
         # comparisons and repairs must be able to tell them apart.
@@ -523,14 +536,15 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
         entries=prompts,
         datasets=dataset_files,
         tier=tier,
-        concurrency=concurrency,
+        concurrency=max_concurrency,
         output_dir=output_dir,
         batch=batch_mode,
     )
 
     print(
         f"Evaluating model '{model_name}' using adapter '{adapter_name}' "
-        f"with {len(prompts)} prompts (Concurrency: {concurrency})..."
+        f"with {len(prompts)} prompts (Concurrency: {concurrency}"
+        + (f", up to {limiter.ceiling})..." if limiter else ")...")
     )
 
     # Create DB Evaluation record from the same deeply redacted, resolved
@@ -557,7 +571,34 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
     plugin_manager.load_plugins()
 
     # Semaphore for concurrency control
-    sem = asyncio.Semaphore(concurrency)
+    sem = asyncio.Semaphore(max_concurrency)
+
+    async def call_with_retries(call, on_retry, remaining_calls, on_queued):
+        """Run one provider call with retries.
+
+        Under an adaptive limit each attempt takes its own slot, so backoff and
+        delays hold none and time spent queued is outside the call's timeout.
+        Prompts with the most calls left go first, or they would finish alone.
+        """
+        attempt, keep_waiting = call, None
+        if limiter:
+
+            def keep_waiting():
+                return max_retries > 0 and limiter.recoverable
+
+            async def attempt():
+                async with limiter.slot(remaining_calls) as queued:
+                    on_queued(queued)
+                    return await call()
+
+        return await retry_with_backoff(
+            attempt,
+            max_retries=max_retries,
+            base_delay=5.0,
+            max_delay=60.0,
+            on_retry=on_retry,
+            keep_waiting=keep_waiting,
+        )
 
     # Callback support for event streaming
     log_callback = config.get("_callback")
@@ -570,7 +611,10 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
             await log_callback(event_type, data)
 
     async def process_entry(entry):
-        async with sem:
+        entry_key = str(entry.get("id", "unknown"))
+        # An adaptive limit applies to each call instead. Batch results make no
+        # call, only database writes, so they are still limited here.
+        async with nullcontext() if limiter and entry_key not in batch_results_map else sem:
             if is_cancelled():
                 raise asyncio.CancelledError()
             prompt_data = entry.get("prompt") or entry.get("input")
@@ -578,7 +622,6 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
                 return None
 
             is_multi_turn = isinstance(prompt_data, list)
-            entry_key = str(entry.get("id", "unknown"))
 
             if is_multi_turn and entry_key not in batch_results_map:
                 return await _process_multi_turn(entry, prompt_data)
@@ -796,12 +839,12 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
                 ):
                     increase_completion_allowance(call_config)
 
-            call_result, retries_used = await retry_with_backoff(
-                _do_call,
-                max_retries=max_retries,
-                base_delay=5.0,
-                max_delay=60.0,
-                on_retry=_on_single_retry,
+            def _on_queued(seconds):  # reported latency leaves out time in the queue
+                nonlocal start_time
+                start_time += seconds
+
+            call_result, retries_used = await call_with_retries(
+                _do_call, _on_single_retry, 1, _on_queued
             )
             if adapter_name == "openrouter":
                 response, adapter_diagnostics = call_result
@@ -1078,12 +1121,16 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
                     ):
                         increase_completion_allowance(turn_config)
 
-                (response_text, turn_diagnostics), turn_retries = await retry_with_backoff(
+                def _on_queued(seconds):  # reported latency leaves out time in the queue
+                    nonlocal start_time, turn_started
+                    start_time += seconds
+                    turn_started += seconds
+
+                (response_text, turn_diagnostics), turn_retries = await call_with_retries(
                     _do_turn_call,
-                    max_retries=max_retries,
-                    base_delay=5.0,
-                    max_delay=60.0,
-                    on_retry=_on_turn_retry,
+                    _on_turn_retry,
+                    user_turn_total - turn_idx + 1,
+                    _on_queued,
                 )
                 sequence_retries += turn_retries
                 turn_retry_summary.append({"turn": turn_idx, "retries": turn_retries})
@@ -1423,6 +1470,8 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
     # Save metrics
     if collect_metrics:
         metrics_data = metrics_collector.get_metrics()
+        if limiter:
+            metrics_data["adaptive_concurrency"] = limiter.stats()
         metrics_path = os.path.join(output_dir, "metrics.json")
         with open(metrics_path, "w", encoding="utf-8") as mb:
             json.dump(metrics_data, mb, indent=2)
@@ -1446,7 +1495,7 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
 
     record_evaluation_end(time.time() - eval_start_time)
     await engine.dispose()
-    run_log.close()
+    run_log.close(adaptive_concurrency=limiter.stats() if limiter else None)
 
     # Terminal summary
     summary = summarize_results(results)
@@ -1489,6 +1538,10 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
         print(f"  errors:   0")
     if total_retries:
         print(f"  retries:  {total_retries} total")
+    if limiter:
+        stats = limiter.stats()
+        print(f"  workers:  peak {stats['peak']}, final limit {stats['final_limit']}, "
+              f"{stats['rate_limit_errors']} rate-limit errors")
     print(f"  avg lat:  {avg_latency:.2f}s")
     print(f"  elapsed:  {elapsed:.1f}s")
     print(f"  output:   {output_dir}")
@@ -1513,6 +1566,14 @@ async def _run_evaluation_suite(config, adapter_name, *, batch_mode, request_del
 
     return results, output_dir, metrics_collector
 
+def _max_workers_arg(value):
+    """Parse --max-workers: "auto" or 1 to 10."""
+    if value == "auto":
+        return value
+    if value.isdigit() and 1 <= int(value) <= 10:
+        return int(value)
+    raise argparse.ArgumentTypeError("must be auto or a number from 1 to 10")
+
 async def main_async():
     parser = argparse.ArgumentParser(description="PromptPressure v3.0 - Behavioral LLM Eval")
     parser.add_argument("--multi-config", nargs='+', help="YAML config file(s)")
@@ -1529,6 +1590,9 @@ async def main_async():
     parser.add_argument("--stream", action="store_true",
                         help="Request token streaming so the live viewer shows replies as they are "
                              "written. Recorded in the run manifest (default: off).")
+    parser.add_argument("--max-workers", type=_max_workers_arg, metavar="auto|N", default=None,
+                        help="Concurrent requests, 1-10, or auto to adapt to the provider's "
+                             "rate limit (default: max_workers from the config)")
     parser.add_argument("--request-delay", type=float, default=None,
                         help="Seconds between requests to avoid rate limits "
                              "(default: 1.0, or 0 for mock)")
@@ -1626,6 +1690,13 @@ async def main_async():
             config_dict["openrouter_batch_resume_receipt"] = args.resume_openrouter_batch
         if tier_override:
             config_dict["tier"] = tier_override
+        if args.max_workers is not None:
+            config_dict["max_workers"] = args.max_workers
+            if args.max_workers == "auto":
+                try:
+                    resolve_auto_workers(config_dict["adapter"])
+                except ValueError as error:
+                    parser.error(f"{cfg_file}: {error}")
         config_dict["_live_stream"] = args.stream
         loaded_configs.append(config_dict)
 
