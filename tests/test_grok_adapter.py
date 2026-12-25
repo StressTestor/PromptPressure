@@ -109,6 +109,32 @@ async def test_generate_response_uses_temp_cwd_and_strips_api_routing(tmp_path):
     assert not Path(env["HOME"]).exists()
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"stopReason": "max_turn_requests", "subtype": "error", "is_error": True},
+        {"stopReason": "max_tokens", "subtype": "success", "is_error": False},
+        {"stopReason": "MaxTokens"},
+        {"is_error": True},
+    ],
+)
+def test_partial_text_is_not_accepted_as_an_answer(extra):
+    from promptpressure.adapters.grok_adapter import _assistant_text
+
+    with pytest.raises(RuntimeError, match="incomplete answer"):
+        _assistant_text(json.dumps({"text": "Let me look that up.", **extra}))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"stopReason": "end_turn"}, {"stopReason": "EndTurn"}, {"stopReason": "refusal"}],
+)
+def test_complete_answers_are_accepted(extra):
+    from promptpressure.adapters.grok_adapter import _assistant_text
+
+    assert _assistant_text(json.dumps({"text": "pong", **extra})) == "pong"
+
+
 def test_adapter_loader_registers_grok_name():
     from promptpressure.adapters import load_adapter
 

@@ -3,8 +3,9 @@
 Each call is a fresh single turn of `grok -p`. The working directory, HOME and
 GROK_HOME are empty temp dirs so project and home instruction files are not
 loaded. GROK_HOME is a subfolder of HOME because newer CLI builds refuse the
-read-only sandbox when the two are the same folder. Tools, subagents, and plan mode are disabled. Multi-turn entries are
-one serialized transcript, never a resumed session.
+read-only sandbox when the two are the same folder. Tools, subagents, and plan
+mode are disabled. Multi-turn entries are one serialized transcript, never a
+resumed session.
 """
 
 from __future__ import annotations
@@ -73,6 +74,13 @@ _DISABLED_TOOLS = (
     "bash",
     "create_plan",
     "await_shell",
+    "view_image",
+    "XSearch",
+)
+# Stop reasons that leave partial text. Compared without case or separators.
+# A refusal is a complete answer, so it is not listed.
+_INCOMPLETE_STOP_REASONS = frozenset(
+    {"maxturnrequests", "maxturns", "maxtokens", "cancelled"}
 )
 _COMPAT_ENV = {
     "GROK_CLAUDE_AGENTS_ENABLED": "false",
@@ -262,6 +270,15 @@ def _assistant_text(stdout: str) -> str:
     if not raw:
         raise RuntimeError("Grok CLI returned empty stdout")
     payload = _parse_json_object(raw)
+    stop_reason = str(payload.get("stopReason") or "")
+    normalized = "".join(ch for ch in stop_reason.lower() if ch.isalnum())
+    if normalized in _INCOMPLETE_STOP_REASONS or (
+        payload.get("is_error") is True and normalized != "refusal"
+    ):
+        raise RuntimeError(
+            "Grok CLI returned an incomplete answer "
+            f"({stop_reason or payload.get('subtype') or 'is_error'})"
+        )
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip():
         reason = payload.get("stopReason") or payload.get("error") or "empty text"
