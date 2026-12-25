@@ -19,9 +19,11 @@ human rubric review and dimension coverage.
 - `/live` API routes for recordings, saved results, and starting a saved config
 - CI job that builds the macOS app and runs its checks
 - reproducible OpenRouter configs for Muse Spark 1.3 Contributor and Gemini 3.8 Flash batch
+- `pprepair RUN.json --rejudge` grades only the rows whose judge call failed in transport, with the judge recorded in the run manifest, and writes a new bundle
 
 ### changed
 - leaving `max_workers` out now means `auto` for `openrouter`, `groq` and `deepseek_native`, and 1 for every other adapter. configs run from a terminal used to get 1, and runs started from the app or `/evaluate` without it got 10, which made OpenCode and local servers time out. `ppcompare` rejects a default run of one of those three against a default run of any other adapter: set the same `max_workers` in both
+- judge calls in `--post-analyze` retry 429s, 503s, and dropped connections using `--max-retries`. if the judge stays down, retries stop once 10 calls in a row have used theirs up, after about 70 s of waiting
 - request and turn delays default to 0 for the mock adapter; every other adapter keeps 1.0 and 2.0 seconds
 - transport, grading, selected diagnostic verdicts, and publication-eligible verdicts are reported separately
 - corpus system instructions are delivered as system-role messages instead of bracketed user text

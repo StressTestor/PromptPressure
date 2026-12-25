@@ -2,6 +2,7 @@
 import asyncio
 import json
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -208,6 +209,20 @@ async def test_rate_limit_errors_do_not_use_up_max_retries(monkeypatch):
     assert failure.value.promptpressure_retries_used == 6
 
 
+async def test_waiting_out_rate_limits_still_respects_a_custom_retryable():
+    calls = []
+
+    async def call():
+        calls.append(1)
+        raise refused()
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await retry_with_backoff(
+            call, keep_waiting=lambda: True, retryable=lambda error: False
+        )
+    assert len(calls) == 1
+
+
 # --- configuration ---------------------------------------------------------
 
 
@@ -291,8 +306,8 @@ def users(*texts):
 ENTRIES = [
     {"id": "one", "prompt": "one"},
     {"id": "two", "prompt": "two"},
-    {"id": "long", "prompt": users("l1", "l2", "l3")},
     {"id": "three", "prompt": "three"},
+    {"id": "long", "prompt": users("l1", "l2", "l3")},  # last, so only priority starts it early
 ]
 
 
@@ -338,12 +353,25 @@ async def test_auto_run_matches_a_serial_run_and_two_auto_runs_compare(run, monk
         await real_sleep(0)
         return f"re {prompt}"
 
+    admitted = []
+    slot = AdaptiveLimit.slot
+
+    @asynccontextmanager
+    async def recorded_slot(self, priority=0):
+        async with slot(self, priority) as queued:
+            admitted.append(priority)
+            yield queued
+
+    monkeypatch.setattr(AdaptiveLimit, "slot", recorded_slot)
     serial, serial_out = await run(adapter, "serial", max_workers=1)
     serial_calls, calls[:] = list(calls), []
     auto, auto_out = await run(adapter, "auto")
 
-    order = [prompt for prompt, _ in calls]
-    assert order.index("l1") < order.index("three")  # the longest prompt waiting goes first
+    # "one" and "two" take the two free slots, then the prompt with the most calls
+    # left goes before "three". This is the order slots are given out. Calls admitted
+    # together can reach the adapter in either order: before Python 3.12, wait_for
+    # starts a multi-turn call in a new task.
+    assert admitted[:3] == [1, 1, 3]
     key = lambda call: json.dumps(call)
     assert sorted(calls, key=key) == sorted(serial_calls, key=key)
     for row in (*serial, *auto):
@@ -505,8 +533,8 @@ async def test_batch_results_make_no_call_and_failed_ones_fall_back(run, monkeyp
     results, _ = await run(
         adapter, "batch", batch_mode=True, batch=True, batch_route="m:batch",
     )
-    assert [r["id"] for r in results] == ["one", "two", "long", "three"]
-    assert [bool(r.get("batch")) for r in results] == [True, False, False, True]
+    assert [r["id"] for r in results] == ["one", "two", "three", "long"]
+    assert [bool(r.get("batch")) for r in results] == [True, False, True, False]
     assert sorted(calls) == ["l1", "l2", "l3", "two"]
 
 

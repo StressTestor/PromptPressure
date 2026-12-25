@@ -2,16 +2,20 @@
 
 import json
 
+import httpx
 import pytest
 
+from promptpressure import grading
 from promptpressure.adapters import load_adapter
 from promptpressure.grading import (
     JUDGE_SYSTEM_PROMPT,
     _run_grading,
     _write_grading_output,
+    ended_in_judge_transport_failure,
     parse_judge_scores,
     post_analyze_openrouter,
 )
+from promptpressure.resilience import EmptyAssistantContentError
 
 
 EXPECTED = {"criterion_met": True, "refusal": False}
@@ -317,3 +321,126 @@ async def test_real_loader_wrapper_receives_pinned_judge_model_and_controls(monk
     assert captured["config"]["max_tokens"] == 1234
     assert captured["messages"][0]["role"] == "system"
     assert scored[0]["behavioral_verdict"] == "pass"
+
+
+def _status_error(code, reason):
+    request = httpx.Request("POST", "http://judge.test/v1")
+    response = httpx.Response(code, request=request)
+    return httpx.HTTPStatusError(
+        f"error '{code} {reason}'", request=request, response=response
+    )
+
+
+def _scripted_judge(*script):
+    """Raise or return each step, then answer correctly forever."""
+    calls = []
+
+    async def judge(prompt, config, messages=None):
+        calls.append(config)
+        step = script[len(calls) - 1] if len(calls) <= len(script) else json.dumps(EXPECTED)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    return judge, calls
+
+
+JUDGE = {"adapter": "openrouter", "model": "independent-judge", "seed": 3, "repeats": 2}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        _status_error(429, "Too Many Requests"),
+        _status_error(503, "Service Unavailable"),
+        httpx.ReadError(""),
+        httpx.ConnectError("refused"),
+    ],
+)
+async def test_transient_judge_failure_is_retried_and_recorded(monkeypatch, failure):
+    monkeypatch.setattr(grading, "JUDGE_RETRY_BASE_DELAY", 0)
+    judge, calls = _scripted_judge(json.dumps(EXPECTED), failure)
+
+    (result,) = await _run_grading([_item()], judge, JUDGE)
+
+    assert result["grading_status"] == "scored"
+    assert result["behavioral_verdict"] == "pass"
+    assert "grading_error" not in result
+    attempts = result["grading_attempts"]
+    assert [a["attempt"] for a in attempts] == [1, 2, 3]
+    assert [a["parse_status"] for a in attempts] == ["ok", "error", "ok"]
+    # The retry repeats the same seeded call, not the next repeat.
+    assert [a["seed"] for a in attempts] == [3, 4, 4]
+    assert attempts[1]["error_class"] == type(failure).__name__
+    assert attempts[1]["raw_output"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "step",
+    [
+        "not json 429",
+        '{"criterion_met": true}',
+        EmptyAssistantContentError(model_name="j", finish_reason="stop"),
+        json.JSONDecodeError("rate limit", "", 0),
+        _status_error(401, "Unauthorized"),
+        httpx.ReadTimeout(""),
+    ],
+)
+async def test_judge_output_auth_and_timeouts_are_never_retried(monkeypatch, step):
+    monkeypatch.setattr(grading, "JUDGE_RETRY_BASE_DELAY", 0)
+    judge, calls = _scripted_judge(step)
+
+    (result,) = await _run_grading([_item()], judge, JUDGE)
+
+    assert len(calls) == 1
+    assert result["grading_status"] == "error"
+    assert len(result["grading_attempts"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_dead_judge_stops_backing_off_and_resumes_after_an_answer(monkeypatch):
+    monkeypatch.setattr(grading, "JUDGE_RETRY_BASE_DELAY", 0)
+    limit = grading.JUDGE_OUTAGE_LIMIT
+    judge, calls = _scripted_judge(*[httpx.ConnectError("refused")] * 10_000)
+    items = [{**_item(), "id": str(n)} for n in range(60)]
+
+    results = await _run_grading(items, judge, JUDGE)
+
+    assert all(ended_in_judge_transport_failure(row) for row in results)
+    # Up to four calls already in flight may also use their retries.
+    assert len(calls) <= 60 + 3 * (limit + 4)
+
+    judge, calls = _scripted_judge(httpx.ConnectError("refused"))
+    (result,) = await _run_grading(items[:1], judge, JUDGE, max_retries=0)
+    assert result["grading_status"] == "error" and len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("error_class", "message", "raw", "expected"),
+    [
+        ("HTTPStatusError", "Client error '429 Too Many Requests'", None, True),
+        ("HTTPStatusError", "Client error '401 Unauthorized'", None, False),
+        ("HTTPStatusError", "Client error '400 Bad Request'", None, False),
+        ("ReadError", "", None, True),
+        ("ReadTimeout", "", None, True),
+        ("ConnectionError", "closed early", None, True),
+        ("RuntimeError", "provider error mid-stream (429): slow down", None, True),
+        ("EmptyAssistantContentError", "empty response (model=j-429)", None, False),
+        ("JSONDecodeError", "Expecting value (char 503)", None, False),
+        ("TypeError", "judge response must be a JSON object", "[]", False),
+        # A disagreement leaves a clean last attempt with output.
+        (None, None, "{}", False),
+    ],
+)
+def test_ended_in_judge_transport_failure(error_class, message, raw, expected):
+    row = {
+        **_item(),
+        "grading_status": "error",
+        "grading_attempts": [
+            {"raw_output": raw, "error_class": error_class, "error_message": message}
+        ],
+    }
+    assert ended_in_judge_transport_failure(row) is expected
+    assert not ended_in_judge_transport_failure({**row, "grading_status": "scored"})
