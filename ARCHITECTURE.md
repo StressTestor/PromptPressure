@@ -302,7 +302,7 @@ ordering, at most eight entries and 128,000 payload characters per call. this bo
 accommodates the shipped long-context corpus without truncating a row. initial
 disagreements receive one targeted third judgment and resolve per criterion by
 majority; missing or invalid adjudication still fails closed. calls share one
-global `--concurrency` bound (default 2) across sources, repeats, and chunks, and
+global `--concurrency` bound (default 1, serial) across sources, repeats, and chunks, and
 results are assembled in plan order; the first failed call stops new calls and no
 bundle is written. its exclusive output
 directory records source file hashes, source and derived row hashes, scorer schema,

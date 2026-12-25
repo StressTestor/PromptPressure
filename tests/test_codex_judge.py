@@ -1372,7 +1372,7 @@ def test_concurrency_is_validated_defaulted_and_recorded(tmp_path, monkeypatch, 
     assert "--concurrency must be at least 1" in capsys.readouterr().err
     codex_judge.main(argv)
     codex_judge.main([*argv, "--concurrency", "16"])
-    assert [kwargs["concurrency"] for kwargs in seen] == [2, 16]
+    assert [kwargs["concurrency"] for kwargs in seen] == [1, 16]
 
     manifest = codex_judge.build_derived_manifest(
         {},

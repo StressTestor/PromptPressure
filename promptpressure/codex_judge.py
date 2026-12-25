@@ -36,8 +36,8 @@ from promptpressure.verdicts import is_publication_eligible, verdict_from_scores
 DEFAULT_MAX_PAYLOAD_CHARS = 128_000
 DEFAULT_MAX_ENTRIES = 8
 # Codex subscription rate limits are not documented, and one rejected call fails
-# the whole run, so the CLI default matches max_workers in configs/config_codex*.
-DEFAULT_CONCURRENCY = 2
+# the whole run, so parallel calls are opt-in.
+DEFAULT_CONCURRENCY = 1
 REPEAT_ORDERING_POLICY = "sha256_repeat_and_entry_id_v1"
 
 
@@ -1373,7 +1373,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_CONCURRENCY,
         help=(
             "maximum simultaneous Codex calls across all sources (default: "
-            "%(default)s; 1 is serial). any failed call, including a rate-limit "
+            "%(default)s, one at a time). any failed call, including a rate-limit "
             "rejection, fails the run, so lower this if Codex reports one"
         ),
     )
