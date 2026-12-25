@@ -11,6 +11,7 @@ human rubric review and dimension coverage.
 - immutable run manifests with corpus, source, runtime, judge, and per-row checksums
 - exact 15-cell dimension coverage gates and cell-level inter-judge agreement gates
 - installed `ppcompare` command for manifest-matched diagnostic comparisons
+- installed `ppagree` command that attaches two-judge agreement records to judged rows for the publication gate
 - OpenRouter Batch API submission, durable status receipts, and hybrid routing for independent versus dependent sequences
 - reproducible OpenRouter configs for Muse Spark 1.3 Contributor and Gemini 3.8 Flash batch
 
