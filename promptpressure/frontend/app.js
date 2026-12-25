@@ -5,6 +5,8 @@
   const RUNS_POLL_MS = 2000;
   const PAST_POLL_MS = 30000;
   const POLL_GIVE_UP_MS = 30000;
+  const BUILD_BATCH = 25;
+  const MAX_REST_MS = 1000;
 
   const store = {
     get(key) { try { return localStorage.getItem(key); } catch (_) { return null; } },
@@ -162,7 +164,7 @@
     return {
       kind, id, href: `#/${kind}/${id}`, meta,
       entries: new Map(), order: [], replies: 0, thoughts: 0, tokens: 0, cost: 0,
-      dirty: new Set(), dirtyEntries: new Set(), frame: 0, ended: false,
+      dirty: new Set(), dirtyEntries: new Set(), frame: 0, restUntil: 0, ended: false,
     };
   }
 
@@ -277,11 +279,20 @@
 
   // ---- open run: drawing ---------------------------------------------------
 
+  // Blocks a streaming reply has already finished stay in place.
+  function swapChanged(node, blocks) {
+    let same = 0;
+    while (same < blocks.length && node.childNodes[same] && node.childNodes[same].isEqualNode(blocks[same])) same += 1;
+    while (node.childNodes.length > same) node.lastChild.remove();
+    node.append(...blocks.slice(same));
+  }
+
   function setBody(node, text, status) {
-    node.replaceChildren(...window.renderMarkdown(text));
-    for (const block of node.querySelectorAll(".code")) {
+    const next = h("div", {}, window.renderMarkdown(text));
+    for (const block of next.querySelectorAll(".code")) {
       block.append(copyButton("Copy code", () => block.querySelector("code").textContent));
     }
+    swapChanged(node, [...next.childNodes]);
     node.classList.toggle("typing", status === "open");
   }
 
@@ -304,6 +315,7 @@
     const trace = h("div", { class: "trace" });
     const thinking = h("details", { class: "thinking", hidden: true }, h("summary", {}, label), trace);
     thinking.open = state.thinkingOpen;
+    thinking.addEventListener("toggle", () => drawTrace(attempt));
     const waiting = h("p", { class: "waiting", dataset: { since: attempt.started || "" } });
     const text = h("div", { class: "prose" });
     const failure = h("p", { class: "failure", hidden: true });
@@ -312,6 +324,16 @@
     attempt.dom = { thinking, label, trace, waiting, text, failure, foot, facts };
     attempt.node = h("div", { class: "reply" }, thinking, text, waiting, failure, foot);
     return attempt.node;
+  }
+
+  // A closed panel holds plain text, enough for find-in-page to open it.
+  // The Markdown is only worth building once someone looks.
+  function drawTrace(attempt) {
+    const { thinking, trace } = attempt.dom;
+    const drawn = `${thinking.open}:${attempt.thinking.length}`;
+    if (trace.dataset.drawn === drawn) return;
+    trace.dataset.drawn = drawn;
+    trace.replaceChildren(...(thinking.open ? window.renderMarkdown(attempt.thinking) : [attempt.thinking]));
   }
 
   function drawAttempt(attempt) {
@@ -324,10 +346,7 @@
       dom.thinking.hidden = false;
       dom.thinking.classList.toggle("live", live);
       dom.label.textContent = live ? "Thinking" : `Thinking, ${plural(words(attempt.thinking), "word")}`;
-      if (dom.trace.dataset.size !== String(attempt.thinking.length)) {
-        dom.trace.replaceChildren(...window.renderMarkdown(attempt.thinking));
-        dom.trace.dataset.size = attempt.thinking.length;
-      }
+      drawTrace(attempt);
     }
     const drawn = `${status}:${attempt.text.length}`;
     if (dom.text.dataset.drawn !== drawn) {
@@ -531,19 +550,33 @@
     const target = state.run;
     // A hidden tab gets no animation frames, so fall back to a timer there.
     const defer = document.hidden ? (fn) => setTimeout(fn, 250) : requestAnimationFrame;
-    target.frame = defer(() => {
+    const draw = () => {
       target.frame = 0;
-      if (state.run === target) paint();
-    });
+      if (state.run !== target) return;
+      const began = performance.now();
+      paint();
+      // Rest twice as long as the frame took, layout included, so a slow
+      // machine can still scroll and click while replies stream in.
+      setTimeout(() => {
+        const now = performance.now();
+        target.restUntil = now + Math.min(MAX_REST_MS, 2 * (now - began));
+      });
+    };
+    const rest = target.restUntil - performance.now();
+    target.frame = rest > 0 && !document.hidden ? setTimeout(() => defer(draw), rest) : defer(draw);
   }
 
   function paint() {
     const current = state.run;
-    const touched = [...current.dirtyEntries];
     const inner = $("feed-inner");
-    for (const entry of current.order) {
-      if (!entry.node) inner.append(buildEntry(entry));
+    // A long run opens at its first prompts, and the rest follow in batches.
+    const unbuilt = current.order.filter((entry) => !entry.node);
+    const batch = state.follow || document.hidden ? unbuilt : unbuilt.slice(0, BUILD_BATCH);
+    for (const entry of batch) {
+      inner.append(buildEntry(entry));
+      current.dirtyEntries.add(entry);
     }
+    const touched = [...current.dirtyEntries];
     current.dirtyEntries.clear();
     touched.forEach(drawEntry);
     current.dirty.forEach(drawAttempt);
@@ -557,6 +590,10 @@
     if (state.filter !== "all" || state.query) applyFilter();
     renderHead();
     if (state.follow) scrollToEnd();
+    if (batch.length < unbuilt.length) {
+      current.restUntil = 0;
+      schedule();
+    }
   }
 
   // ---- scrolling -----------------------------------------------------------
@@ -844,7 +881,11 @@
     store.set("pp-thinking", open ? "1" : "0");
     $("thinking-all").setAttribute("aria-pressed", String(open));
     $("thinking-all").textContent = open ? "Hide thinking" : "Show thinking";
-    for (const node of document.querySelectorAll(".thinking")) node.open = open;
+    for (const node of document.querySelectorAll(".thinking")) {
+      node.open = open;
+      // The browser's own toggle event comes too late for scrollToEnd below.
+      node.dispatchEvent(new Event("toggle"));
+    }
     if (state.follow) scrollToEnd();
   }
 
