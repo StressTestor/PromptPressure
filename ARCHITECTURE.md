@@ -52,6 +52,7 @@ PromptPressure/
 │   ├── manifest.py           # immutable run provenance and source/corpus hashing
 │   ├── corpus_quality.py     # per-dimension publication coverage gates
 │   ├── judge_agreement.py    # paired judge agreement and stability gates
+│   ├── agreement_bundle.py   # attach two-judge agreement records to judged rows
 │   ├── compare.py            # installed manifest-matched diagnostic comparison CLI
 │   ├── metrics.py            # metric collection
 │   ├── per_turn_metrics.py   # per-turn metric tracking
@@ -297,6 +298,14 @@ directory records source file hashes, source and derived row hashes, scorer sche
 CLI/model configuration, timestamps, token usage, each invocation, comparability
 blockers, publication blockers, and per-source/category disagreement summaries. it
 never rewrites the source run.
+
+`promptpressure.agreement_bundle` (`ppagree`) connects `judge_agreement.py` to
+`verdicts.py`. it takes a source run, two judged versions of it, and a file of human
+anchor counts, checks that both judged files descend from the same source rows, and
+writes a new bundle whose judge rows carry `judge_agreement`. agreement is pooled
+across tested models. the output keeps the source run's generation provenance, so
+`ppcompare` still compares the original runs, and records the harness that derived
+it separately.
 
 ### run provenance and comparison
 

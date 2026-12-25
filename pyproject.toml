@@ -68,6 +68,7 @@ pp = "promptpressure.launcher:main"
 ppdrift = "promptpressure.drift.cli:main"
 ppcompare = "promptpressure.compare:main"
 pprepair = "promptpressure.repair:main"
+ppagree = "promptpressure.agreement_bundle:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
