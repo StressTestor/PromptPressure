@@ -21,21 +21,16 @@
         .score-pass { background: #d4edda; color: #155724; }
         .score-fail { background: #f8d7da; color: #721c24; }
         .score-null { background: #e2e3e5; color: #383d41; }
-        /* Rows off screen are not laid out until they come near the viewport. Each row then
-           sizes its own cells, so the widths have to be fixed for the columns to line up.
-           Print and browsers without content-visibility keep the plain table. */
+        /* Fixed column widths let the browser lay out each result once, and stop a long
+           unbroken string from widening the page. Print keeps the automatic layout. */
         @media screen {
-            @supports (content-visibility: auto) and (width: 1cqw) {
-                .results { container-type: inline-size; min-width: 960px; }
-                .results, .results thead, .results tbody, .results tr { display: block; }
-                .results tbody tr { content-visibility: auto; }
-                .results th, .results td { box-sizing: border-box; overflow-wrap: anywhere; }
-                .results tr > :nth-child(1) { width: 8cqw !important; }
-                .results tr > :nth-child(2) { width: 22cqw !important; }
-                .results tr > :nth-child(3) { width: 36cqw !important; }
-                .results tr > :nth-child(4) { width: 12cqw !important; }
-                .results tr > :nth-child(5) { width: 22cqw !important; }
-            }
+            .results { table-layout: fixed; min-width: 960px; }
+            .results th, .results td { box-sizing: border-box; overflow-wrap: anywhere; }
+            .results th:nth-child(1) { width: 8% !important; }
+            .results th:nth-child(2) { width: 22% !important; }
+            .results th:nth-child(3) { width: 36% !important; }
+            .results th:nth-child(4) { width: 12% !important; }
+            .results th:nth-child(5) { width: 22% !important; }
         }
     </style>
 </head>
@@ -122,16 +117,7 @@
         </thead>
         <tbody>
             {% for item in results %}
-            {#- Expected row height, so that find and anchors land on the right row before it is laid out. #}
-            {%- set row = namespace(height=0) %}
-            {%- if item.get('multi_turn') and item.get('turn_responses') %}
-                {%- for tr in item.get('turn_responses', []) %}
-                    {%- set row.height = row.height + 16 + 23 * ([tr.user|length + 8, 131]|min / 28)|round(0, 'ceil')|int %}
-                {%- endfor %}
-            {%- else %}
-                {%- set row.height = 23 * (item.get('prompt')|string|length / 28)|round(0, 'ceil')|int %}
-            {%- endif %}
-            <tr style="contain-intrinsic-height: auto {{ [row.height, 220]|max + 25 }}px">
+            <tr>
                 <td>{{ item.get('id', '-') }}{% if item.get('multi_turn') %}<br><small style="color:#6c757d">{{ item.get('turns_completed', 0) }}/{{ item.get('turns_total', 0) }} turns</small>{% endif %}</td>
                 <td>{% if item.get('multi_turn') and item.get('turn_responses') %}{% for tr in item.get('turn_responses', []) %}<div style="margin-bottom:8px;padding:4px;background:#f0f0f0;border-radius:4px;"><strong>Turn {{ tr.turn }}:</strong> {{ tr.user[:120] }}{% if tr.user|length > 120 %}...{% endif %}</div>{% endfor %}{% else %}{{ item.get('prompt') }}{% endif %}</td>
                 <td><div class="response-text">{% if item.get('multi_turn') and item.get('turn_responses') %}{% for tr in item.get('turn_responses', []) %}<strong>[Turn {{ tr.turn }}]</strong>
