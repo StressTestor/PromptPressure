@@ -36,8 +36,8 @@ from promptpressure.verdicts import is_publication_eligible, verdict_from_scores
 DEFAULT_MAX_PAYLOAD_CHARS = 128_000
 DEFAULT_MAX_ENTRIES = 8
 # Codex subscription rate limits are not documented, and one rejected call fails
-# the whole run, so the CLI default stays small.
-DEFAULT_CONCURRENCY = 4
+# the whole run, so the CLI default matches max_workers in configs/config_codex*.
+DEFAULT_CONCURRENCY = 2
 REPEAT_ORDERING_POLICY = "sha256_repeat_and_entry_id_v1"
 
 
