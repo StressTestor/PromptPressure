@@ -1586,9 +1586,11 @@ def test_backoff_is_recorded_in_the_written_manifest(tmp_path, monkeypatch, caps
     manifest = json.loads(run["paths"]["manifest"].read_text())
     assert manifest["max_concurrent_invocations"] == 4
     assert manifest["lowest_concurrency_bound"] == 1
-    assert [
+    # Rejections are listed as they finish, so the one at 2 can come before the
+    # last of the four that started at 4.
+    assert sorted(
         call["concurrency_bound"] for call in manifest["rejected_invocations"]
-    ] == [4, 4, 4, 4, 2]
+    ) == [2, 4, 4, 4, 4]
     assert manifest["rejected_invocations"][0]["source"] == "candidate"
     assert manifest["rejected_invocations"][0]["error"] == "429 Too Many Requests"
     assert manifest["manifest_digest"] == codex_judge.manifest_digest(manifest)
