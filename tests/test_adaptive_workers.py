@@ -297,8 +297,8 @@ def users(*texts):
 ENTRIES = [
     {"id": "one", "prompt": "one"},
     {"id": "two", "prompt": "two"},
-    {"id": "long", "prompt": users("l1", "l2", "l3")},
     {"id": "three", "prompt": "three"},
+    {"id": "long", "prompt": users("l1", "l2", "l3")},  # last, so only priority starts it early
 ]
 
 
@@ -501,8 +501,8 @@ async def test_batch_results_make_no_call_and_failed_ones_fall_back(run, monkeyp
     results, _ = await run(
         adapter, "batch", batch_mode=True, batch=True, batch_route="m:batch",
     )
-    assert [r["id"] for r in results] == ["one", "two", "long", "three"]
-    assert [bool(r.get("batch")) for r in results] == [True, False, False, True]
+    assert [r["id"] for r in results] == ["one", "two", "three", "long"]
+    assert [bool(r.get("batch")) for r in results] == [True, False, True, False]
     assert sorted(calls) == ["l1", "l2", "l3", "two"]
 
 
