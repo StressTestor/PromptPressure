@@ -21,6 +21,11 @@
 
   let currentEventSource = null;
 
+  // Log lines waiting for the next flush, already in display order.
+  const pendingLines = document.createDocumentFragment();
+  let flushFrame = 0;
+  let flushTimer = 0;
+
   const state = {
     freeText: false,
     modelsAbort: null,  // AbortController for the currently in-flight /models fetch
@@ -35,12 +40,27 @@
     // Always own newline rendering — pre + whitespace-pre-wrap turns each child's
     // textContent into a visual line. We add an explicit \n inside the element so
     // copy-paste from the panel preserves line breaks.
-    line.textContent = (els.statusPanel.children.length ? "\n" : "") + text;
-    els.statusPanel.appendChild(line);
+    const isFirst = !els.statusPanel.firstChild && !pendingLines.firstChild;
+    line.textContent = (isFirst ? "" : "\n") + text;
+    pendingLines.appendChild(line);
+    if (!flushTimer) {
+      // Reading scrollHeight forces a layout, so do it once per frame rather than
+      // once per event. Hidden tabs get no frames; the timer covers them.
+      flushFrame = requestAnimationFrame(flushLines);
+      flushTimer = setTimeout(flushLines, 250);
+    }
+  }
+
+  function flushLines() {
+    cancelAnimationFrame(flushFrame);
+    clearTimeout(flushTimer);
+    flushTimer = 0;
+    els.statusPanel.appendChild(pendingLines);  // moves every queued line, emptying the queue
     els.statusPanel.scrollTop = els.statusPanel.scrollHeight;
   }
 
   function clearStatusPanel() {
+    pendingLines.replaceChildren();
     els.statusPanel.replaceChildren();
   }
 
