@@ -1,5 +1,6 @@
 
 import os
+import re
 import pytest
 from promptpressure.reporting import ReportGenerator
 
@@ -204,3 +205,41 @@ def test_report_quarantines_review_and_unstable_judge_scores_from_summary(tmp_pa
     assert data["publication_blocked"] is True
     assert "PUBLICATION BLOCKED" in markdown
     assert "| Behavior pass | 0 |" in markdown
+
+
+def test_html_results_skip_offscreen_rows_on_screen_only(tmp_path):
+    config = {
+        "output_dir": str(tmp_path),
+        "model_name": "TestMe",
+        "adapter": "mock",
+        "report_formats": ["html"],
+    }
+    results = [
+        {"id": "short", "prompt": "hi", "response": "r"},
+        {"id": "no-prompt", "prompt": None, "response": "r"},
+        {"id": "long", "prompt": "word " * 200, "response": "r"},
+        {
+            "id": "turns",
+            "multi_turn": True,
+            "turn_responses": [
+                {"turn": n, "user": "word " * 40, "assistant": "a"} for n in range(1, 9)
+            ],
+        },
+    ]
+
+    ReportGenerator(str(tmp_path), config).generate(results)
+    content = (tmp_path / "report.html").read_text(encoding="utf-8")
+
+    # Print and older browsers must keep the plain table, so the rule stays inside both guards.
+    screen = content.index("@media screen {")
+    supports = content.index("@supports (content-visibility: auto)")
+    rule = content.index(".results tbody tr { content-visibility: auto")
+    assert screen < supports < rule < content.index("</style>")
+    assert content.count("<table class=\"results\">") == 1
+
+    # Each row carries a height guess. Without a close one, find and anchors miss their row.
+    heights = [int(h) for h in re.findall(r'<tr style="contain-intrinsic-height: auto (\d+)px">', content)]
+    assert len(heights) == len(results)
+    assert heights[0] == heights[1] == 245
+    assert 600 < heights[2] < 900
+    assert 700 < heights[3] < 1100
