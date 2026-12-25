@@ -9,11 +9,12 @@ import re
 import subprocess
 import tempfile
 import time
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Generator, Iterator, Mapping, Sequence
 
 from promptpressure.compare import (
     REQUIRED_MATCHES as COMPARE_REQUIRED_MATCHES,
@@ -34,6 +35,9 @@ from promptpressure.verdicts import is_publication_eligible, verdict_from_scores
 # the shipped corpus's largest single entry without truncation.
 DEFAULT_MAX_PAYLOAD_CHARS = 128_000
 DEFAULT_MAX_ENTRIES = 8
+# Codex subscription rate limits are not documented, and one rejected call fails
+# the whole run, so parallel calls are opt-in.
+DEFAULT_CONCURRENCY = 1
 REPEAT_ORDERING_POLICY = "sha256_repeat_and_entry_id_v1"
 
 
@@ -497,13 +501,20 @@ def run_codex_chunk(
         return scores, invocation
 
 
-def score_bundle_rows(
+def _judge_source(
     rows: Sequence[Mapping[str, Any]],
     judge_config: Mapping[str, Any],
-    *,
-    executor=run_codex_chunk,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Judge twice with independent plans, then target disagreements once."""
+) -> Generator[
+    list[list[Mapping[str, Any]]],
+    Iterator[tuple[dict[str, dict[str, bool]], dict[str, Any]]],
+    tuple[list[dict[str, Any]], list[dict[str, Any]]],
+]:
+    """Yield each batch of independent chunks and receive its results in order.
+
+    The first batch holds both initial repeats and the second the targeted
+    adjudication, which depends on them. Results may be a lazy iterator, so a
+    serial caller makes each call only after the previous result is accepted.
+    """
     repeats = int(judge_config.get("repeats", 2))
     if repeats != 2:
         raise ValueError("Codex derived judging requires exactly two repeats")
@@ -521,16 +532,20 @@ def score_bundle_rows(
     max_entries = int(judge_config.get("max_entries", DEFAULT_MAX_ENTRIES))
     repeat_outputs: list[dict[str, dict[str, bool]]] = []
     invocations: list[dict[str, Any]] = []
-    for repeat_number in range(1, repeats + 1):
-        chunks = plan_repeat_chunks(
+    repeat_plans = [
+        plan_repeat_chunks(
             eligible,
             repeat_number=repeat_number,
             max_payload_chars=max_payload_chars,
             max_entries=max_entries,
         )
+        for repeat_number in range(1, repeats + 1)
+    ]
+    outputs = yield [chunk for chunks in repeat_plans for chunk in chunks]
+    for repeat_number, chunks in enumerate(repeat_plans, start=1):
         scores_for_repeat: dict[str, dict[str, bool]] = {}
-        for chunk_number, chunk in enumerate(chunks, start=1):
-            scores, invocation = executor(chunk, judge_config)
+        for chunk_number in range(1, len(chunks) + 1):
+            scores, invocation = next(outputs)
             overlap = set(scores_for_repeat).intersection(scores)
             if overlap:
                 raise ValueError(f"duplicate judge result ids: {sorted(overlap)}")
@@ -562,8 +577,9 @@ def score_bundle_rows(
         max_payload_chars=max_payload_chars,
         max_entries=max_entries,
     )
-    for chunk_number, chunk in enumerate(adjudication_chunks, start=1):
-        scores, invocation = executor(chunk, judge_config)
+    outputs = yield adjudication_chunks
+    for chunk_number in range(1, len(adjudication_chunks) + 1):
+        scores, invocation = next(outputs)
         overlap = set(adjudication_output).intersection(scores)
         if overlap:
             raise ValueError(f"duplicate adjudication result ids: {sorted(overlap)}")
@@ -587,6 +603,90 @@ def score_bundle_rows(
         adjudication_output=adjudication_output,
     )
     return finalize_scored_rows(scored), invocations
+
+
+def _score_sources(
+    rows_by_label: Mapping[str, Sequence[Mapping[str, Any]]],
+    judge_config: Mapping[str, Any],
+    *,
+    executor,
+    concurrency: int,
+) -> dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
+    """Judge every source under one global bound on simultaneous calls.
+
+    Only this thread schedules work, and it submits a call only when a slot is
+    free. A failure or Ctrl-C therefore starts nothing further; at most
+    ``concurrency - 1`` other calls (``concurrency`` for Ctrl-C) are already
+    running and finish in the background with their results discarded.
+    """
+    if concurrency < 1:
+        raise ValueError("concurrency must be at least 1")
+    plans = {
+        label: _judge_source(rows, judge_config)
+        for label, rows in rows_by_label.items()
+    }
+    finished: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+
+    if concurrency == 1:
+        for label, plan in plans.items():
+            chunks = next(plan)
+            while label not in finished:
+                try:
+                    chunks = plan.send(
+                        executor(chunk, judge_config) for chunk in chunks
+                    )
+                except StopIteration as stop:
+                    finished[label] = stop.value
+        return finished
+
+    queue: deque[tuple[str, int, list[Mapping[str, Any]]]] = deque()
+    outputs: dict[str, list[Any]] = {}
+    running: dict[Future, tuple[str, int]] = {}
+
+    def advance(label: str, results: Iterator[Any] | None) -> None:
+        try:
+            chunks = plans[label].send(results)
+            while not chunks:
+                chunks = plans[label].send(iter(()))
+        except StopIteration as stop:
+            finished[label] = stop.value
+            return
+        outputs[label] = [None] * len(chunks)
+        queue.extend((label, index, chunk) for index, chunk in enumerate(chunks))
+
+    pool = ThreadPoolExecutor(max_workers=concurrency)
+    try:
+        for label in plans:
+            advance(label, None)
+        while queue or running:
+            while queue and len(running) < concurrency:
+                label, index, chunk = queue.popleft()
+                running[pool.submit(executor, chunk, judge_config)] = (label, index)
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in [future for future in running if future in done]:
+                label, index = running.pop(future)
+                outputs[label][index] = future.result()
+                if None not in outputs[label]:
+                    advance(label, iter(outputs[label]))
+    finally:
+        pool.shutdown(wait=False)
+    return {label: finished[label] for label in plans}
+
+
+def score_bundle_rows(
+    rows: Sequence[Mapping[str, Any]],
+    judge_config: Mapping[str, Any],
+    *,
+    executor=run_codex_chunk,
+    concurrency: int = 1,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Judge twice with independent plans, then target disagreements once.
+
+    ``executor`` must be thread-safe when ``concurrency`` is above 1.
+    """
+    return _score_sources(
+        {"rows": rows}, judge_config, executor=executor, concurrency=concurrency
+    )["rows"]
 
 
 def finalize_scored_rows(
@@ -693,6 +793,7 @@ def build_derived_manifest(
     codex_cli_version: str,
     started_at: str,
     completed_at: str,
+    concurrency: int = 1,
 ) -> dict[str, Any]:
     """Bind immutable inputs, scorer policy, calls, and derived row hashes."""
     source_records: dict[str, Any] = {}
@@ -773,6 +874,7 @@ def build_derived_manifest(
             "repeat_ordering": REPEAT_ORDERING_POLICY,
         },
         "comparability": assess_source_comparability(sources),
+        "max_concurrent_invocations": concurrency,
         "invocations": [dict(invocation) for invocation in invocations],
     }
     manifest["manifest_digest"] = manifest_digest(manifest)
@@ -1165,8 +1267,12 @@ def run_derived_scoring(
     codex_bin: str = "codex",
     executor=None,
     codex_cli_version: str | None = None,
+    concurrency: int = 1,
 ) -> dict[str, Any]:
-    """Score source bundles and atomically package a provenance-bound derivative."""
+    """Score source bundles and atomically package a provenance-bound derivative.
+
+    ``executor`` must be thread-safe when ``concurrency`` is above 1.
+    """
     started_at = _utc_now()
     sources = {
         label: load_source_bundle(path) for label, path in source_paths.items()
@@ -1179,10 +1285,13 @@ def run_derived_scoring(
 
     results: dict[str, list[dict[str, Any]]] = {}
     invocations: list[dict[str, Any]] = []
-    for label, source in sources.items():
-        scored, calls = score_bundle_rows(
-            source["rows"], judge_config, executor=configured_executor
-        )
+    scored_sources = _score_sources(
+        {label: source["rows"] for label, source in sources.items()},
+        judge_config,
+        executor=configured_executor,
+        concurrency=concurrency,
+    )
+    for label, (scored, calls) in scored_sources.items():
         results[label] = scored
         invocations.extend({**call, "source": label} for call in calls)
 
@@ -1205,6 +1314,7 @@ def run_derived_scoring(
         codex_cli_version=codex_cli_version,
         started_at=started_at,
         completed_at=completed_at,
+        concurrency=concurrency,
     )
     paths = write_derived_bundle(
         output_dir,
@@ -1257,7 +1367,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--max-entries", type=int, default=DEFAULT_MAX_ENTRIES)
     parser.add_argument("--timeout", type=float, default=900)
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=DEFAULT_CONCURRENCY,
+        help=(
+            "maximum simultaneous Codex calls across all sources (default: "
+            "%(default)s, one at a time). any failed call, including a rate-limit "
+            "rejection, fails the run, so lower this if Codex reports one"
+        ),
+    )
     args = parser.parse_args(argv)
+    if args.concurrency < 1:
+        parser.error("--concurrency must be at least 1")
     try:
         sources = parse_source_specs(args.source)
     except ValueError as error:
@@ -1289,6 +1411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.output_dir,
         judge_config=judge_config,
         codex_bin=args.codex_bin,
+        concurrency=args.concurrency,
     )
     print(_serialized_json({
         "output_dir": str(Path(args.output_dir).resolve()),
