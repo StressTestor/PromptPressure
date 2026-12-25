@@ -389,6 +389,22 @@ judge:
 
 the judge model cannot match the evaluated model. there is no implicit fallback judge.
 
+a judge call that gets a 429, a 503, or a dropped connection is retried with the same
+backoff and `--max-retries` as generation, and every failed attempt stays in
+`grading_attempts`. timeouts, auth errors, empty or invalid judge output, and
+disagreements between repeats are not retried. if rows are still ungraded because the
+judge was unreachable, grade just those:
+
+```bash
+pprepair outputs/RUN/eval.json --rejudge
+```
+
+this writes a new directory and leaves the original run alone. it only touches rows
+whose last judge call failed in transport (timeouts included), and it uses the judge
+recorded in the run's manifest, with the API key from the environment. it refuses if a
+digest doesn't match or if the promptpressure source has changed since the run, because
+the judge prompt lives there. if the judge answers none of the rows, nothing is written.
+
 completed bundles whose original manifest has no judge can be scored through a
 locally authenticated Codex CLI without rewriting the source run:
 

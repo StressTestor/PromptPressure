@@ -1627,6 +1627,7 @@ async def main_async():
         if tier_override:
             config_dict["tier"] = tier_override
         config_dict["_live_stream"] = args.stream
+        config_dict["_judge_max_retries"] = args.max_retries
         loaded_configs.append(config_dict)
 
     try:

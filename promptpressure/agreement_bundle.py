@@ -40,7 +40,7 @@ from promptpressure.verdicts import summarize_publication_results, summarize_res
 
 ARTIFACT_KIND = "derived_judge_agreement"
 ANCHOR_SCHEMA_VERSION = 1
-_SOURCE_ARTIFACT_KINDS = {None, "derived_transport_repair"}
+_SOURCE_ARTIFACT_KINDS = {None, "derived_transport_repair", "derived_judge_retry"}
 _CODEX_ARTIFACT_KIND = "derived_codex_judge"
 
 # Generation identity travels unchanged so ppcompare still sees the original run.
