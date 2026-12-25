@@ -21,6 +21,7 @@ human rubric review and dimension coverage.
 - single-replicate comparisons are explicitly `diagnostic_only`; no new model ranking is published
 - contributor-tier routes require an explicit public/synthetic data acknowledgement
 - dropped connections now retry and count as infra errors instead of model errors; transport timeouts with blank messages also count as infra, and are still not retried
+- the rate limiter now holds its configured rate instead of running at about double it; adapter rates are doubled to match, so real request speed is unchanged (OpenRouter stays near 10 requests per second)
 - OpenRouter reasoning details are preserved across dependent turns, and Claude Code session resumes are scoped by evaluation and model
 
 ## 3.3.0 - 2026-06-16

@@ -114,9 +114,9 @@ async def generate_response(prompt, model_name="claude-sonnet-4-6", config=None,
 
     # rate limit based on endpoint: generous for local proxy, standard for cloud
     if "localhost" in endpoint or "127.0.0.1" in endpoint:
-        await AsyncRateLimiter.wait("litellm", rate=50.0, burst=100.0)
+        await AsyncRateLimiter.wait("litellm", rate=100.0, burst=100.0)
     else:
-        await AsyncRateLimiter.wait("litellm_cloud", rate=5.0, burst=10.0)
+        await AsyncRateLimiter.wait("litellm_cloud", rate=10.0, burst=10.0)
 
     # detect API format from endpoint
     use_responses_api = "multi-agent" in model_name.lower() or "multi_agent" in model_name.lower()

@@ -37,7 +37,7 @@ async def generate_response(prompt: str, model_name: str = "llama3.2:1b", config
     }
     
     # Rate limiting (generous for local)
-    await AsyncRateLimiter.wait("ollama", rate=100.0, burst=100.0)
+    await AsyncRateLimiter.wait("ollama", rate=200.0, burst=100.0)
     
     async with httpx.AsyncClient(timeout=300.0) as client:
         response = await client.post(f"{endpoint}/api/chat", json=data)
