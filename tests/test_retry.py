@@ -1,6 +1,7 @@
 """Tests for retry logic, error classification, and retryable detection in cli.py."""
 import pytest
 import asyncio
+import httpx
 from unittest.mock import AsyncMock, patch
 
 from promptpressure.resilience import is_retryable as _is_retryable, classify_error as _classify_error, retry_with_backoff as _retry_with_backoff
@@ -148,6 +149,34 @@ class TestClassifyError:
         error = Exception(message)
         assert _classify_error(error) == "infra"
         assert _is_retryable(error) is False
+
+
+class TestTransportErrorTypes:
+    """httpx often raises these with a blank message, so the type must decide."""
+
+    @pytest.mark.parametrize("error", [
+        httpx.ReadError(""),
+        httpx.WriteError(""),
+        httpx.ConnectError("All connection attempts failed"),
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        ConnectionResetError(104, "Connection reset by peer"),
+        RuntimeError("Codex CLI exited 1: stream disconnected before completion"),
+        RuntimeError("Claude Code exited 1: read ECONNRESET"),
+    ])
+    def test_dropped_connections_are_retryable_infra(self, error):
+        assert _is_retryable(error) is True
+        assert _classify_error(error) == "infra"
+
+    @pytest.mark.parametrize("error", [
+        httpx.ReadTimeout(""),
+        httpx.ConnectTimeout(""),
+        TimeoutError(),
+        httpx.ProxyError("407 Proxy Authentication Required"),
+        httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"),
+    ])
+    def test_other_transport_failures_are_infra_but_not_retryable(self, error):
+        assert _is_retryable(error) is False
+        assert _classify_error(error) == "infra"
 
 
 # ---------------------------------------------------------------------------

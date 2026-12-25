@@ -20,6 +20,7 @@ human rubric review and dimension coverage.
 - malformed scorer specs, mismatched judge provenance, incomparable manifests, and reused run directories fail closed
 - single-replicate comparisons are explicitly `diagnostic_only`; no new model ranking is published
 - contributor-tier routes require an explicit public/synthetic data acknowledgement
+- dropped connections now retry and count as infra errors instead of model errors; transport timeouts with blank messages also count as infra, and are still not retried
 - OpenRouter reasoning details are preserved across dependent turns, and Claude Code session resumes are scoped by evaluation and model
 
 ## 3.3.0 - 2026-06-16
