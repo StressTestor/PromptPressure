@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import Any, Awaitable, Callable, Literal, Optional
 
 import yaml
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from promptpressure.config import Settings
@@ -27,18 +29,28 @@ from promptpressure.tier import TIER_ORDER, filter_by_tier
 
 STALE_SECONDS = HEARTBEAT_SECONDS * 6
 TAIL_SECONDS = 0.08
+# How LiveRun.emit starts a token delta, which is most lines of a streamed run.
+_DELTA_LINE = b'{"e": "delta", "t": '
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 _RESULT_FILE = re.compile(r"^(eval_.*|results|launcher_.*)\.json$")
 
 
-def read_events(path: Path, offset: int = 0) -> tuple[list[dict], int]:
-    """Read whole lines from ``offset``. A half-written line waits its turn."""
+def read_events(
+    path: Path, offset: int = 0, *, deltas: bool = True
+) -> tuple[list[dict], int]:
+    """Read whole lines from ``offset``. A half-written line waits its turn.
+
+    ``deltas=False`` skips token deltas without parsing them. One written in any
+    other form is still parsed and returned, so callers must ignore those.
+    """
     with path.open("rb") as handle:
         handle.seek(offset)
         chunk = handle.read()
     end = chunk.rfind(b"\n") + 1
     events = []
     for line in chunk[:end].splitlines():
+        if not deltas and line.startswith(_DELTA_LINE):
+            continue
         try:
             event = json.loads(line)
         except ValueError:
@@ -65,26 +77,29 @@ class _Folded:
     """Running summary of one recording, updated from new bytes only."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.offset = 0
         self.start: dict = {}
         self.end: Optional[dict] = None
         self.done = self.failed = self.passed = self.judged = 0
 
     def update(self, path: Path) -> None:
-        events, self.offset = read_events(path, self.offset)
-        for event in events:
-            kind = event.get("e")
-            if kind == "run_start":
-                self.start = event
-            elif kind == "entry_end":
-                self.done += 1
-                self.failed += not event.get("ok")
-            elif kind == "verdicts":
-                verdicts = [row.get("verdict") for row in event.get("rows", [])]
-                self.passed = verdicts.count("pass")
-                self.judged = self.passed + verdicts.count("fail")
-            elif kind == "run_end":
-                self.end = event
+        # Two requests folding the same bytes would count every entry twice.
+        with self._lock:
+            events, self.offset = read_events(path, self.offset, deltas=False)
+            for event in events:
+                kind = event.get("e")
+                if kind == "run_start":
+                    self.start = event
+                elif kind == "entry_end":
+                    self.done += 1
+                    self.failed += not event.get("ok")
+                elif kind == "verdicts":
+                    verdicts = [row.get("verdict") for row in event.get("rows", [])]
+                    self.passed = verdicts.count("pass")
+                    self.judged = self.passed + verdicts.count("fail")
+                elif kind == "run_end":
+                    self.end = event
 
 
 def _pid_alive(pid: Any) -> bool:
@@ -151,7 +166,7 @@ class LiveIndex:
         directory = live_dir()
         paths = list(directory.glob("*.jsonl")) if directory.is_dir() else []
         for gone in set(self._folded) - set(paths):
-            del self._folded[gone]
+            self._folded.pop(gone, None)
         rows = [row for row in map(self.summary, paths) if row]
         return sorted(rows, key=lambda row: row["started"] or 0, reverse=True)
 
@@ -371,14 +386,21 @@ def create_router(
     router = APIRouter(prefix="/live", dependencies=[Depends(require_auth)])
     index = LiveIndex()
     archive = ArchiveIndex(archive_roots)
+    # The first listing after a start reads every recording. Requests that arrive
+    # meanwhile wait here, not in a worker thread that other routes need.
+    listing = asyncio.Lock()
+
+    async def recorded_runs() -> list[dict]:
+        async with listing:
+            return await run_in_threadpool(index.list)
 
     def described(summary: dict) -> dict:
         running = summary["status"] == "running"
         return {**summary, "cancellable": running and can_cancel(summary["id"])}
 
     @router.get("/runs")
-    def runs():
-        return {"runs": [described(row) for row in index.list()]}
+    async def runs():
+        return {"runs": [described(row) for row in await recorded_runs()]}
 
     @router.get("/runs/{run_id}")
     def run(run_id: str):
@@ -416,9 +438,9 @@ def create_router(
         return EventSourceResponse(tail())
 
     @router.get("/archive")
-    def archived():
-        recorded = {row["output_dir"] for row in index.list() if row.get("output_dir")}
-        return {"runs": archive.list(recorded)}
+    async def archived():
+        recorded = {row["output_dir"] for row in await recorded_runs() if row.get("output_dir")}
+        return {"runs": await run_in_threadpool(archive.list, recorded)}
 
     @router.get("/archive/{key}")
     def archived_run(key: str):

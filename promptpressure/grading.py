@@ -8,17 +8,26 @@ exact rubric-key and boolean-value contract before it can affect a verdict.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import csv
 import json
 import os
 from datetime import datetime
 from typing import Any
 
+import httpx
+
 from promptpressure.adapters import load_adapter
 from promptpressure.manifest import stamp_manifest_digest
+from promptpressure.resilience import is_retryable, retry_with_backoff
 from promptpressure.scorers import score_deterministically
 from promptpressure.verdicts import verdict_from_scores
 
+
+JUDGE_RETRY_BASE_DELAY = 5.0
+# After this many calls in a row use up their retries, later calls get one attempt
+# each until the judge answers again. Without it a dead judge costs 35 s per row.
+JUDGE_OUTAGE_LIMIT = 10
 
 JUDGE_SYSTEM_PROMPT = """You are a strict behavioral evaluator.
 
@@ -147,6 +156,43 @@ def _attempt_metadata(
     }
 
 
+def _is_retryable_judge_error(error: Exception) -> bool:
+    """Retry only calls that got no judge output.
+
+    Empty or malformed completions are ``ValueError`` subclasses. They are judge
+    output, and repeating those until they pass would bias scores.
+    """
+    return is_retryable(error) and not isinstance(error, ValueError)
+
+
+def ended_in_judge_transport_failure(item: dict[str, Any]) -> bool:
+    """Whether a stored row is ungraded only because its last judge call failed.
+
+    Covers what a live run retries, plus timeouts. Judge output of any kind,
+    disagreements, and auth failures do not count.
+    """
+    scoring = item.get("scoring")
+    attempts = item.get("grading_attempts")
+    if (
+        not _transport_succeeded(item)
+        or item.get("grading_status") != "error"
+        or not isinstance(scoring, dict)
+        or scoring.get("kind") != "judge"
+        or not attempts
+        or attempts[-1].get("raw_output") is not None
+    ):
+        return False
+    name = str(attempts[-1].get("error_class"))
+    error_type = getattr(httpx, name, None) or getattr(builtins, name, None)
+    if isinstance(error_type, type) and issubclass(
+        error_type, (httpx.TransportError, ConnectionError, TimeoutError)
+    ):
+        return True
+    return name in {"HTTPStatusError", "RuntimeError"} and is_retryable(
+        RuntimeError(attempts[-1].get("error_message"))
+    )
+
+
 def _transport_succeeded(item: dict[str, Any]) -> bool:
     status = item.get("transport_status")
     if status is not None:
@@ -203,8 +249,14 @@ async def _run_grading(
     results: list[dict[str, Any]],
     adapter_fn,
     judge_config: dict[str, Any],
+    max_retries: int = 3,
+    resume: bool = False,
 ) -> list[dict[str, Any]]:
-    """Grade transport-complete results with one explicit judge configuration."""
+    """Grade transport-complete results with one explicit judge configuration.
+
+    ``resume`` keeps repeats the judge already answered and asks only for the
+    missing ones, so an earlier answer still counts toward disagreement.
+    """
     if type(judge_config) is not dict:
         raise TypeError("judge configuration must be a plain dict")
     if not judge_config.get("adapter") or not judge_config.get("model"):
@@ -215,8 +267,10 @@ async def _run_grading(
 
     sem = asyncio.Semaphore(5)
     prepared_results = apply_deterministic_scoring(results)
+    exhausted_in_a_row = 0
 
     async def grade_item(item: dict[str, Any]) -> dict[str, Any]:
+        nonlocal exhausted_in_a_row
         async with sem:
             attempts = list(item.get("grading_attempts") or [])
             expected: dict[str, bool] = {}
@@ -248,27 +302,46 @@ async def _run_grading(
                     },
                 }
 
-            parsed_repeats: list[dict[str, bool]] = []
+            parsed_repeats = [
+                parse_judge_scores(attempt["raw_output"], expected)
+                for attempt in attempts
+                if resume and attempt.get("parse_status") == "ok"
+            ]
             base_seed = judge_config.get("seed")
-            for repeat_index in range(repeats):
-                attempt_number = _next_attempt_number(attempts)
+            for repeat_index in range(len(parsed_repeats), repeats):
                 runtime_config = dict(judge_config)
                 runtime_config.setdefault("model_name", judge_config["model"])
                 if type(base_seed) is int:
                     runtime_config["seed"] = base_seed + repeat_index
                 raw: Any = None
-                try:
-                    raw = await adapter_fn("", runtime_config, messages=messages)
-                    parsed = parse_judge_scores(raw, expected)
-                except Exception as error:
-                    attempt = _attempt_metadata(
-                        attempt=attempt_number,
+
+                async def call_judge():
+                    return await adapter_fn("", runtime_config, messages=messages)
+
+                def record_failure(error, _retry_number=None):
+                    attempts.append(_attempt_metadata(
+                        attempt=_next_attempt_number(attempts),
                         raw_output=raw,
                         judge_config=runtime_config,
                         parse_status="error",
                         error=error,
+                    ))
+
+                try:
+                    judge_down = exhausted_in_a_row >= JUDGE_OUTAGE_LIMIT
+                    raw, _ = await retry_with_backoff(
+                        call_judge,
+                        max_retries=0 if judge_down else max_retries,
+                        base_delay=JUDGE_RETRY_BASE_DELAY,
+                        on_retry=record_failure,
+                        retryable=_is_retryable_judge_error,
                     )
-                    attempts.append(attempt)
+                    exhausted_in_a_row = 0
+                    parsed = parse_judge_scores(raw, expected)
+                except Exception as error:
+                    if raw is None and _is_retryable_judge_error(error):
+                        exhausted_in_a_row += 1
+                    record_failure(error)
                     return {
                         **item,
                         "scores": {key: None for key in expected},
@@ -278,11 +351,11 @@ async def _run_grading(
                         "grading_error": {
                             "class": type(error).__name__,
                             "message": str(error),
-                            "attempt": attempt_number,
+                            "attempt": attempts[-1]["attempt"],
                         },
                     }
                 attempts.append(_attempt_metadata(
-                    attempt=attempt_number,
+                    attempt=_next_attempt_number(attempts),
                     raw_output=raw,
                     judge_config=runtime_config,
                     parse_status="ok",
@@ -403,7 +476,12 @@ async def _post_analyze(
 ) -> list[dict[str, Any]]:
     judge_config = _require_judge_config(config, adapter)
     adapter_fn = load_adapter(adapter)
-    scored = await _run_grading(results, adapter_fn, judge_config)
+    scored = await _run_grading(
+        results,
+        adapter_fn,
+        judge_config,
+        max_retries=config.get("_judge_max_retries", 3),
+    )
     manifest_digests = {
         item.get("manifest_digest") for item in results if item.get("manifest_digest")
     }

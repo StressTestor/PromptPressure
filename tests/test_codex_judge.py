@@ -1210,6 +1210,19 @@ def _judge_rows(prefix, count):
     return rows
 
 
+def _write_source(tmp_path, count):
+    codex_judge = _codex_judge()
+    manifest = {"manifest_version": 1, "model": "candidate"}
+    manifest["manifest_digest"] = codex_judge.manifest_digest(manifest)
+    rows = _judge_rows("a", count)
+    for row in rows:
+        row["manifest_digest"] = manifest["manifest_digest"]
+        row["result_digest"] = codex_judge.result_digest(row)
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "eval.json").write_text(json.dumps(rows))
+    return tmp_path / "eval.json"
+
+
 _CONCURRENCY_CONFIG = {
     "adapter": "codex_cli",
     "model": "gpt-5.6-luna",
@@ -1261,12 +1274,14 @@ def test_concurrent_scoring_matches_serial_under_one_global_bound(concurrency):
     sources = {"a": _judge_rows("a", 9), "empty": [], "b": _judge_rows("b", 9)}
 
     def score(executor, concurrency):
-        return codex_judge._score_sources(
+        scored, rejected = codex_judge._score_sources(
             sources,
             _CONCURRENCY_CONFIG,
             executor=executor,
             concurrency=concurrency,
         )
+        assert rejected == []
+        return scored
 
     serial_executor = _RepeatAwareExecutor(sources)
     serial = score(serial_executor, 1)
@@ -1293,19 +1308,12 @@ def test_first_failure_starts_no_further_calls_and_writes_no_bundle(
     tmp_path, concurrency
 ):
     codex_judge = _codex_judge()
-    manifest = {"manifest_version": 1, "model": "candidate"}
-    manifest["manifest_digest"] = codex_judge.manifest_digest(manifest)
-    rows = _judge_rows("a", 40)
-    for row in rows:
-        row["manifest_digest"] = manifest["manifest_digest"]
-        row["result_digest"] = codex_judge.result_digest(row)
-    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    (tmp_path / "eval.json").write_text(json.dumps(rows))
+    source_path = _write_source(tmp_path, 40)
     release = threading.Event()
     others_running = threading.Semaphore(0)
     lock = threading.Lock()
     started = []
-    error = RuntimeError("Codex CLI exited 1: 429 Too Many Requests")
+    error = RuntimeError("Codex CLI exited 1: invalid output schema")
 
     def executor(chunk, judge_config):
         with lock:
@@ -1323,7 +1331,7 @@ def test_first_failure_starts_no_further_calls_and_writes_no_bundle(
     try:
         with pytest.raises(RuntimeError) as raised:
             codex_judge.run_derived_scoring(
-                {"candidate": tmp_path / "eval.json"},
+                {"candidate": source_path},
                 tmp_path / "derived",
                 judge_config=_CONCURRENCY_CONFIG,
                 executor=executor,
@@ -1387,3 +1395,223 @@ def test_concurrency_is_validated_defaulted_and_recorded(tmp_path, monkeypatch, 
     assert manifest["max_concurrent_invocations"] == 16
     assert manifest["judge"] == _CONCURRENCY_CONFIG
     assert manifest["manifest_digest"] == codex_judge.manifest_digest(manifest)
+
+
+class _LimitedExecutor(_RepeatAwareExecutor):
+    """Reject a call whenever more than ``limit`` are running."""
+
+    def __init__(self, rows_by_label, limit):
+        super().__init__(rows_by_label, lambda ids: 0.002)
+        self.limit = limit
+        self.rejections = 0
+
+    def __call__(self, chunk, judge_config):
+        with self.lock:
+            if self.active >= self.limit:
+                self.rejections += 1
+                raise _codex_judge().CodexRateLimitError("429 Too Many Requests")
+        return super().__call__(chunk, judge_config)
+
+
+@pytest.mark.parametrize("concurrency", [2, 3, 8, 16])
+@pytest.mark.parametrize("limit", [1, 2, 5])
+def test_rate_limit_backs_off_and_matches_serial(monkeypatch, concurrency, limit):
+    codex_judge = _codex_judge()
+    pauses = []
+    real_sleep = time.sleep
+
+    def fake_sleep(seconds):
+        if seconds == codex_judge.SERIAL_BACKOFF_PAUSE_SECONDS:
+            pauses.append(executor.active)
+        else:
+            real_sleep(seconds)
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    sources = {"a": _judge_rows("a", 9), "b": _judge_rows("b", 9)}
+    serial, _ = codex_judge._score_sources(
+        sources, _CONCURRENCY_CONFIG,
+        executor=_RepeatAwareExecutor(sources), concurrency=1,
+    )
+    executor = _LimitedExecutor(sources, limit)
+
+    scored, rejected = codex_judge._score_sources(
+        sources, _CONCURRENCY_CONFIG, executor=executor, concurrency=concurrency
+    )
+
+    assert scored == serial
+    assert len(rejected) == executor.rejections < 2 * concurrency
+    if concurrency <= limit:
+        assert not rejected
+    if any(call["concurrency_bound"] // 2 == 1 for call in rejected):
+        assert pauses == [0]  # once, and only after the last call has drained
+    else:
+        assert pauses == []
+
+
+def test_simultaneous_rejections_halve_the_bound_only_once():
+    codex_judge = _codex_judge()
+    barrier = threading.Barrier(4, timeout=10)
+    lock = threading.Lock()
+    started = []
+
+    def executor(chunk, judge_config):
+        with lock:
+            started.append(chunk)
+            first_wave = len(started) <= 4
+        if first_wave:
+            barrier.wait()
+            raise codex_judge.CodexRateLimitError("429 Too Many Requests")
+        return {entry["id"]: {"held": True} for entry in chunk}, {}
+
+    _, rejected = codex_judge._score_sources(
+        {"a": _judge_rows("a", 9)},
+        _CONCURRENCY_CONFIG,
+        executor=executor,
+        concurrency=4,
+    )
+
+    assert [call["concurrency_bound"] for call in rejected] == [4, 4, 4, 4]
+
+
+@pytest.mark.parametrize(("concurrency", "attempts"), [(1, 1), (4, 3)])
+def test_rejection_at_a_bound_of_one_fails_the_run(monkeypatch, concurrency, attempts):
+    codex_judge = _codex_judge()
+    monkeypatch.setattr(codex_judge, "SERIAL_BACKOFF_PAUSE_SECONDS", 0)
+    calls = []
+    error = codex_judge.CodexRateLimitError("429 Too Many Requests")
+
+    def executor(chunk, judge_config):
+        calls.append(chunk)
+        raise error
+
+    # One row: a lone call at a higher bound still backs off, because earlier
+    # concurrent calls may have used up the limit it hit.
+    monkeypatch.setattr(
+        codex_judge,
+        "plan_repeat_chunks",
+        lambda entries, *, repeat_number, **_: (
+            [list(entries)] if repeat_number == 1 else []
+        ),
+    )
+    with pytest.raises(codex_judge.CodexRateLimitError) as raised:
+        codex_judge.score_bundle_rows(
+            _judge_rows("a", 1),
+            _CONCURRENCY_CONFIG,
+            executor=executor,
+            concurrency=concurrency,
+        )
+
+    assert raised.value is error
+    assert len(calls) == attempts
+
+
+def _event(kind, message):
+    if kind == "error":
+        return json.dumps({"type": "error", "message": message})
+    return json.dumps({"type": "turn.failed", "error": {"message": message}})
+
+
+@pytest.mark.parametrize(
+    ("message", "limited"),
+    [
+        ("exceeded retry limit, last status: 429 Too Many Requests, request id: x", True),
+        ("unexpected status 503 Service Unavailable", True),
+        ("Rate limit reached for gpt-5.6-luna", True),
+        ("Selected model is at capacity. Please try a different model.", True),
+        ("server_is_overloaded", True),
+        ("HTTP 429", True),
+        ("invalid schema, request id: req_429503529", False),
+        ("context has 429 tokens", False),
+        ("401 Unauthorized", False),
+        ("You've hit your usage limit. Try again in 3 days.", False),
+        ("429 Too Many Requests: insufficient_quota", False),
+        ("stream disconnected before completion", False),
+    ],
+)
+def test_run_codex_chunk_classifies_rate_limits_from_error_events(message, limited):
+    codex_judge = _codex_judge()
+
+    def fail(stdout, stderr):
+        def runner(command, **kwargs):
+            return SimpleNamespace(returncode=1, stdout=stdout, stderr=stderr)
+
+        with pytest.raises(RuntimeError) as raised:
+            codex_judge.run_codex_chunk(
+                _judge_rows("a", 1), {"model": "gpt-5.6-luna"}, runner=runner
+            )
+        assert message in str(raised.value)
+        return isinstance(raised.value, codex_judge.CodexRateLimitError)
+
+    assert fail(_event("turn.failed", message), "Reading prompt from stdin...") is limited
+    assert fail(_event("error", message), "") is limited
+    assert fail("", message) is limited
+
+
+def test_model_output_about_rate_limits_is_not_a_rate_limit():
+    codex_judge = _codex_judge()
+    stdout = "\n".join([
+        json.dumps({
+            "type": "item.completed",
+            "item": {"type": "agent_message", "text": "429 Too Many Requests"},
+        }),
+        _event("turn.failed", "invalid output schema"),
+    ])
+    assert type(codex_judge._codex_failure(1, stdout, "")) is RuntimeError
+    assert type(codex_judge._codex_failure(1, stdout.splitlines()[0], "")) is RuntimeError
+
+
+def test_backoff_is_recorded_in_the_written_manifest(tmp_path, monkeypatch, capsys):
+    codex_judge = _codex_judge()
+    monkeypatch.setattr(codex_judge, "SERIAL_BACKOFF_PAUSE_SECONDS", 0)
+    lock = threading.Lock()
+    calls = []
+
+    def executor(chunk, judge_config):
+        with lock:
+            calls.append(chunk)
+            # The first four start at a bound of 4 and the fifth at 2.
+            if len(calls) <= 5:
+                raise codex_judge.CodexRateLimitError("429 Too Many Requests")
+        return {entry["id"]: {"held": True} for entry in chunk}, {}
+
+    run = codex_judge.run_derived_scoring(
+        {"candidate": _write_source(tmp_path, 9)},
+        tmp_path / "derived",
+        judge_config=_CONCURRENCY_CONFIG,
+        executor=executor,
+        codex_cli_version="codex-cli test",
+        concurrency=4,
+    )
+
+    manifest = json.loads(run["paths"]["manifest"].read_text())
+    assert manifest["max_concurrent_invocations"] == 4
+    assert manifest["lowest_concurrency_bound"] == 1
+    assert [
+        call["concurrency_bound"] for call in manifest["rejected_invocations"]
+    ] == [4, 4, 4, 4, 2]
+    assert manifest["rejected_invocations"][0]["source"] == "candidate"
+    assert manifest["rejected_invocations"][0]["error"] == "429 Too Many Requests"
+    assert manifest["manifest_digest"] == codex_judge.manifest_digest(manifest)
+    assert "lowering judge concurrency to 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("problem", ["output exists", "codex missing"])
+def test_cheap_checks_run_before_any_judge_call(tmp_path, problem):
+    codex_judge = _codex_judge()
+    calls = []
+    output = tmp_path / "derived"
+    if problem == "output exists":
+        output.mkdir()
+
+    with pytest.raises(
+        FileExistsError if problem == "output exists" else FileNotFoundError
+    ):
+        codex_judge.run_derived_scoring(
+            {"candidate": _write_source(tmp_path, 2)},
+            output,
+            judge_config=_CONCURRENCY_CONFIG,
+            codex_bin=str(tmp_path / "no-such-codex"),
+            executor=lambda chunk, config: calls.append(chunk),
+        )
+
+    assert calls == []

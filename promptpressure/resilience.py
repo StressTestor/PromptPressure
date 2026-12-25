@@ -136,6 +136,7 @@ async def retry_with_backoff(
     base_delay=5.0,
     max_delay=60.0,
     on_retry=None,
+    retryable=is_retryable,
     keep_waiting=None,
 ):
     """Call fn with exponential backoff on retryable errors.
@@ -146,6 +147,7 @@ async def retry_with_backoff(
         base_delay: initial backoff in seconds.
         max_delay: maximum backoff cap in seconds.
         on_retry: optional sync/async callback receiving ``(error, retry_number)``.
+        retryable: predicate deciding whether an error is worth another attempt.
         keep_waiting: optional callable. When given, rate-limit errors do not
             count against ``max_retries``; they are retried while it returns true.
 
@@ -168,7 +170,7 @@ async def retry_with_backoff(
             exhausted = not keep_waiting() if limited else used >= max_retries
             is_empty_response = isinstance(e, EmptyAssistantContentError)
             empty_retry_exhausted = is_empty_response and empty_response_retries >= 1
-            if not is_retryable(e) or exhausted or empty_retry_exhausted:
+            if not retryable(e) or exhausted or empty_retry_exhausted:
                 e.promptpressure_retries_used = attempt
                 raise
             if is_empty_response:

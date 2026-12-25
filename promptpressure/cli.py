@@ -1698,6 +1698,7 @@ async def main_async():
                 except ValueError as error:
                     parser.error(f"{cfg_file}: {error}")
         config_dict["_live_stream"] = args.stream
+        config_dict["_judge_max_retries"] = args.max_retries
         loaded_configs.append(config_dict)
 
     try:

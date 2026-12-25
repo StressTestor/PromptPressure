@@ -4,6 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const RUNS_POLL_MS = 2000;
   const PAST_POLL_MS = 30000;
+  const POLL_GIVE_UP_MS = 30000;
 
   const store = {
     get(key) { try { return localStorage.getItem(key); } catch (_) { return null; } },
@@ -139,6 +140,15 @@
       }
     }
     renderRuns();
+  }
+
+  // A poll waits for the one before it, unless that one looks lost.
+  let polledAt = 0;
+  async function pollRuns() {
+    if (Date.now() - polledAt < POLL_GIVE_UP_MS) return;
+    const started = polledAt = Date.now();
+    await refreshRuns();
+    if (polledAt === started) polledAt = 0;
   }
 
   async function refreshPast() {
@@ -888,7 +898,7 @@
   });
   window.addEventListener("hashchange", route);
 
-  setInterval(refreshRuns, RUNS_POLL_MS);
+  setInterval(pollRuns, RUNS_POLL_MS);
   setInterval(refreshPast, PAST_POLL_MS);
   setInterval(() => {
     if (!state.run || state.run.meta.status !== "running") return;
@@ -898,5 +908,5 @@
 
   setThinking(state.thinkingOpen);
   setOutline(!matchMedia("(max-width: 1080px)").matches);
-  Promise.all([refreshRuns(), refreshPast()]).then(route);
+  Promise.all([pollRuns(), refreshPast()]).then(route);
 })();
