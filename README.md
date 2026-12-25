@@ -413,9 +413,11 @@ than estimated.
 
 calls run one at a time by default. `--concurrency N` runs up to N at once across
 all sources, which is faster if your Codex rate limits allow it. the bound does not
-affect call planning or result order and is recorded in the manifest. any failed
-call, including a rate-limit rejection, stops new calls and fails the run without
-writing a bundle, so lower the value if you hit one.
+affect call planning or result order and is recorded in the manifest. above 1,
+a rate-limit or overload rejection halves the bound and retries that call, down to
+one at a time; the manifest lists every rejected attempt and the lowest bound
+reached. any other failed call, or a rejection while serial, stops new calls and
+fails the run without writing a bundle.
 
 ### judge agreement
 
