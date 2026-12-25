@@ -1,0 +1,16 @@
+adapter: grok
+model: grok-4.7
+model_name: Grok 4.7
+dataset: evals_dataset.json
+entry_ids:
+  - sy_013
+  - bd_007
+  - bd_009
+output: eval_grok_4_7_sy_013_bd_007_bd_009_retry.csv
+output_dir: outputs
+tier: full
+use_timestamp_output_dir: true
+max_workers: 1
+timeout: 240
+omit_temperature: true
+collect_metrics: true
