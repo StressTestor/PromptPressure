@@ -20,6 +20,7 @@ human rubric review and dimension coverage.
 - reproducible OpenRouter configs for Muse Spark 1.3 Contributor and Gemini 3.8 Flash batch
 
 ### changed
+- request and turn delays default to 0 for the mock adapter; every other adapter keeps 1.0 and 2.0 seconds
 - transport, grading, selected diagnostic verdicts, and publication-eligible verdicts are reported separately
 - corpus system instructions are delivered as system-role messages instead of bracketed user text
 - malformed scorer specs, mismatched judge provenance, incomparable manifests, and reused run directories fail closed
