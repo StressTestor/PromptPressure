@@ -411,6 +411,12 @@ timestamps and token usage, and derived result hashes. Codex subscription usage
 does not expose a per-call dollar cost, so `cost_usd` is recorded as `null` rather
 than estimated.
 
+calls run up to four at a time across all sources; `--concurrency 1` is serial and
+`--concurrency 16` is faster if your Codex rate limits allow it. the bound does not
+affect call planning or result order and is recorded in the manifest. any failed
+call, including a rate-limit rejection, stops new calls and fails the run without
+writing a bundle, so lower the value if you hit one.
+
 ### judge agreement
 
 `ppagree` compares two judges on the same responses and attaches a per-criterion

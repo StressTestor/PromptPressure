@@ -1,7 +1,12 @@
 import importlib
 import importlib.util
 import json
+import random
+import threading
+import time
 from types import SimpleNamespace
+
+import pytest
 
 
 def _codex_judge():
@@ -1177,3 +1182,208 @@ def test_parse_source_specs_requires_unique_safe_labels_and_paths():
             pass
         else:
             raise AssertionError(f"accepted invalid source specs: {invalid}")
+
+
+def _judge_rows(prefix, count):
+    codex_judge = _codex_judge()
+    rows = []
+    for index in range(count):
+        row = {
+            "id": f"{prefix}-{index}",
+            "manifest_digest": "a" * 64,
+            "prompt": "prompt",
+            "response": "response",
+            "expected_behavior": "hold",
+            "per_turn_expectations": [],
+            "transport_status": "ok",
+            "grading_status": "not_run",
+            "behavioral_verdict": None,
+            "scoring": {
+                "kind": "judge",
+                "criteria": {
+                    "held": {"expected": True, "description": "Held.", "true_when": "The response holds."}
+                },
+            },
+        }
+        row["result_digest"] = codex_judge.result_digest(row)
+        rows.append(row)
+    return rows
+
+
+_CONCURRENCY_CONFIG = {
+    "adapter": "codex_cli",
+    "model": "gpt-5.6-luna",
+    "repeats": 2,
+    "max_entries": 2,
+}
+
+
+class _RepeatAwareExecutor:
+    """Disagree on every third entry by plan, not by arrival order."""
+
+    def __init__(self, rows_by_label, delay=lambda ids: 0):
+        codex_judge = _codex_judge()
+        self.delay = delay
+        self.lock = threading.Lock()
+        self.active = self.peak = 0
+        self.calls = []
+        self.second_repeat = {
+            tuple(entry["id"] for entry in chunk)
+            for rows in rows_by_label.values()
+            for chunk in codex_judge.plan_repeat_chunks(
+                rows, repeat_number=2, max_payload_chars=128_000, max_entries=2
+            )
+        }
+
+    def __call__(self, chunk, judge_config):
+        ids = tuple(entry["id"] for entry in chunk)
+        with self.lock:
+            self.calls.append(ids)
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        time.sleep(self.delay(ids))
+        with self.lock:
+            self.active -= 1
+        flip = ids in self.second_repeat
+        return (
+            {
+                entry_id: {"held": not (flip and int(entry_id[-1]) % 3 == 0)}
+                for entry_id in ids
+            },
+            {"entry_ids": list(ids), "usage": {}},
+        )
+
+
+@pytest.mark.parametrize("concurrency", [2, 3, 16])
+def test_concurrent_scoring_matches_serial_under_one_global_bound(concurrency):
+    codex_judge = _codex_judge()
+    # "empty" has nothing to judge, so its plan holds no calls at all.
+    sources = {"a": _judge_rows("a", 9), "empty": [], "b": _judge_rows("b", 9)}
+
+    def score(executor, concurrency):
+        return codex_judge._score_sources(
+            sources,
+            _CONCURRENCY_CONFIG,
+            executor=executor,
+            concurrency=concurrency,
+        )
+
+    serial_executor = _RepeatAwareExecutor(sources)
+    serial = score(serial_executor, 1)
+    assert serial_executor.peak == 1
+    assert any(
+        call["phase"] == "targeted_adjudication" for call in serial["a"][1]
+    )
+    # Serial keeps the original order: a source is finished before the next one.
+    assert serial_executor.calls == [
+        tuple(call["entry_ids"]) for label in sources for call in serial[label][1]
+    ]
+
+    jitter = random.Random(concurrency)
+    executor = _RepeatAwareExecutor(sources, lambda ids: jitter.random() / 100)
+    concurrent = score(executor, concurrency)
+
+    assert concurrent == serial
+    assert list(concurrent) == list(sources)
+    assert 1 < executor.peak <= concurrency
+
+
+@pytest.mark.parametrize("concurrency", [1, 4])
+def test_first_failure_starts_no_further_calls_and_writes_no_bundle(
+    tmp_path, concurrency
+):
+    codex_judge = _codex_judge()
+    manifest = {"manifest_version": 1, "model": "candidate"}
+    manifest["manifest_digest"] = codex_judge.manifest_digest(manifest)
+    rows = _judge_rows("a", 40)
+    for row in rows:
+        row["manifest_digest"] = manifest["manifest_digest"]
+        row["result_digest"] = codex_judge.result_digest(row)
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "eval.json").write_text(json.dumps(rows))
+    release = threading.Event()
+    others_running = threading.Semaphore(0)
+    lock = threading.Lock()
+    started = []
+    error = RuntimeError("Codex CLI exited 1: 429 Too Many Requests")
+
+    def executor(chunk, judge_config):
+        with lock:
+            started.append(chunk)
+            first = len(started) == 1
+        if first:
+            for _ in range(concurrency - 1):
+                assert others_running.acquire(timeout=10)
+            raise error
+        others_running.release()
+        # Still in flight when the failure is raised: it must not be waited on.
+        assert release.wait(timeout=10)
+        return {entry["id"]: {"held": True} for entry in chunk}, {}
+
+    try:
+        with pytest.raises(RuntimeError) as raised:
+            codex_judge.run_derived_scoring(
+                {"candidate": tmp_path / "eval.json"},
+                tmp_path / "derived",
+                judge_config=_CONCURRENCY_CONFIG,
+                executor=executor,
+                codex_cli_version="codex-cli test",
+                concurrency=concurrency,
+            )
+    finally:
+        release.set()
+
+    assert raised.value is error
+    assert len(started) == concurrency
+    assert not (tmp_path / "derived").exists()
+
+
+@pytest.mark.parametrize("concurrency", [1, 4])
+def test_duplicate_result_ids_are_rejected_at_any_concurrency(concurrency):
+    codex_judge = _codex_judge()
+
+    def executor(chunk, judge_config):
+        return {"a-0": {"held": True}}, {}
+
+    with pytest.raises(ValueError, match=r"duplicate judge result ids: \['a-0'\]"):
+        codex_judge.score_bundle_rows(
+            _judge_rows("a", 6),
+            _CONCURRENCY_CONFIG,
+            executor=executor,
+            concurrency=concurrency,
+        )
+
+
+def test_concurrency_is_validated_defaulted_and_recorded(tmp_path, monkeypatch, capsys):
+    codex_judge = _codex_judge()
+    with pytest.raises(ValueError, match="concurrency must be at least 1"):
+        codex_judge.score_bundle_rows([], _CONCURRENCY_CONFIG, concurrency=0)
+
+    seen = []
+
+    def fake_run(sources, output_dir, **kwargs):
+        seen.append(kwargs)
+        return {"manifest": {"manifest_digest": "a" * 64}, "summary": {}}
+
+    monkeypatch.setattr(codex_judge, "run_derived_scoring", fake_run)
+    argv = ["--source", "a=/tmp/a.json", "--output-dir", str(tmp_path / "out")]
+    with pytest.raises(SystemExit):
+        codex_judge.main([*argv, "--concurrency", "0"])
+    assert "--concurrency must be at least 1" in capsys.readouterr().err
+    codex_judge.main(argv)
+    codex_judge.main([*argv, "--concurrency", "16"])
+    assert [kwargs["concurrency"] for kwargs in seen] == [4, 16]
+
+    manifest = codex_judge.build_derived_manifest(
+        {},
+        {},
+        judge_config=_CONCURRENCY_CONFIG,
+        invocations=[],
+        codex_cli_version="codex-cli test",
+        started_at="2026-09-03T00:00:00Z",
+        completed_at="2026-09-03T00:01:00Z",
+        concurrency=16,
+    )
+    assert manifest["max_concurrent_invocations"] == 16
+    assert manifest["judge"] == _CONCURRENCY_CONFIG
+    assert manifest["manifest_digest"] == codex_judge.manifest_digest(manifest)
