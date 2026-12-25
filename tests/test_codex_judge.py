@@ -1564,18 +1564,14 @@ def test_backoff_is_recorded_in_the_written_manifest(tmp_path, monkeypatch, caps
     codex_judge = _codex_judge()
     monkeypatch.setattr(codex_judge, "SERIAL_BACKOFF_PAUSE_SECONDS", 0)
     lock = threading.Lock()
-    first_four_started = threading.Barrier(4, timeout=10)
     calls = []
 
     def executor(chunk, judge_config):
         with lock:
             calls.append(chunk)
-            number = len(calls)
-        # The first four start at a bound of 4 and the fifth at 2.
-        if number <= 4:
-            first_four_started.wait()
-        if number <= 5:
-            raise codex_judge.CodexRateLimitError("429 Too Many Requests")
+            # The first four start at a bound of 4 and the fifth at 2.
+            if len(calls) <= 5:
+                raise codex_judge.CodexRateLimitError("429 Too Many Requests")
         return {entry["id"]: {"held": True} for entry in chunk}, {}
 
     run = codex_judge.run_derived_scoring(
@@ -1590,7 +1586,8 @@ def test_backoff_is_recorded_in_the_written_manifest(tmp_path, monkeypatch, caps
     manifest = json.loads(run["paths"]["manifest"].read_text())
     assert manifest["max_concurrent_invocations"] == 4
     assert manifest["lowest_concurrency_bound"] == 1
-    # Rejections are listed as they arrive, and the fifth can overtake the fourth.
+    # Rejections are listed as they finish, so the one at 2 can come before the
+    # last of the four that started at 4.
     assert sorted(
         call["concurrency_bound"] for call in manifest["rejected_invocations"]
     ) == [2, 4, 4, 4, 4]
