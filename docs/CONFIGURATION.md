@@ -21,7 +21,7 @@ configs are YAML files in `configs/`. pass one or more to the CLI with `--multi-
 
 | setting | type | required | what it does |
 |---------|------|----------|--------------|
-| `max_workers` | int or `auto` | no | concurrent requests, 1-10, or `auto` (default: 1). `--max-workers` overrides it |
+| `max_workers` | int or `auto` | no | concurrent requests, 1-10, or `auto`. unset means `auto` for `openrouter`, `groq` and `deepseek_native`, and 1 for everything else. `--max-workers` overrides it |
 | `timeout` | int | no | per-prompt timeout in seconds (default: 120) |
 
 request pacing is set on the command line with `--request-delay` (default: 1.0) and
@@ -40,6 +40,9 @@ pauses every request.
 - the delays apply within each prompt and do not hold up other prompts, so they do not pace the run. to pace it, set a number
 - every prompt opens at the start, so the viewer shows prompts waiting their turn as running. reported latency leaves the wait out
 - the manifest records `auto` and its ceiling. what the run reached is in `metrics.json` and the last line of `run.jsonl`. `ppcompare` accepts two `auto` runs, but not an `auto` run and a fixed one
+
+because the default depends on the adapter, a default `openrouter` run cannot be compared with a
+default `litellm`, `ollama` or CLI-adapter run. to compare them, set the same number in both configs.
 
 ## metrics and reporting
 

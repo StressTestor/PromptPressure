@@ -18,12 +18,25 @@ _AUTO_ADAPTERS = {
 _SERIAL_ADAPTERS = {"opencode_go", "ollama", "lmstudio"}
 
 
+def _normalized(adapter: str) -> str:
+    return adapter.lower().replace("-", "_").replace(" ", "_")
+
+
+def default_workers(adapter: str) -> Union[int, str]:
+    """Return what leaving ``max_workers`` out means for an adapter: "auto" or 1.
+
+    Only hosted APIs that are safe in parallel get more than one request at a time.
+    """
+    name = _normalized(adapter)
+    return "auto" if name in _AUTO_ADAPTERS and name != "mock" else 1
+
+
 def resolve_auto_workers(adapter: str) -> Union[int, str]:
     """Return what ``max_workers: auto`` means for an adapter: "auto" or 1.
 
     Raises ValueError where running in parallel is unsafe or unverified.
     """
-    name = adapter.lower().replace("-", "_").replace(" ", "_")
+    name = _normalized(adapter)
     if name in _AUTO_ADAPTERS:
         return "auto"
     if name in _SERIAL_ADAPTERS:
